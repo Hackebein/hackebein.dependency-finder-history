@@ -1,0 +1,120 @@
+name: check-dependency-finder
+
+on:
+  pull_request:
+    paths:
+      - dependency-finder/**
+      - .github/workflows/check-dependency-finder.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows VPM preview
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: dependency-finder/Tools~/installer/go.mod
+          cache: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test and build installer
+        working-directory: dependency-finder/Tools~/installer
+        shell: pwsh
+        run: |
+          go test ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force '../win-x64' | Out-Null
+          go build -trimpath -o ../win-x64/dependency-finder-install.exe .
+          exit $LASTEXITCODE
+      - name: Verify the pinned package manager
+        working-directory: dependency-finder/Tools~/win-x64
+        shell: pwsh
+        run: |
+          Invoke-WebRequest 'https://github.com/vrc-get/vrc-get/releases/download/v1.9.3/x86_64-pc-windows-msvc-vrc-get.exe' -OutFile vrc-get.exe
+          if ((Get-FileHash -Algorithm SHA256 vrc-get.exe).Hash -ine '99cb2e23ab9903ca0d31f9bb6951b50fa855555f33d80679c5a656d6b52ec7ee') {
+            throw 'Unexpected vrc-get archive digest'
+          }
+          Invoke-WebRequest 'https://raw.githubusercontent.com/vrc-get/vrc-get/v1.9.3/LICENSE' -OutFile vrc-get-LICENSE.txt
+      - name: Preview and apply an official VPM package
+        working-directory: dependency-finder
+        shell: pwsh
+        run: |
+          $engine = (Resolve-Path 'Tools~/win-x64/vrc-get.exe').Path
+          $installer = (Resolve-Path 'Tools~/win-x64/dependency-finder-install.exe').Path
+          $project = Join-Path (Get-Location).Path 'InstallerSmoke~'
+          New-Item -ItemType Directory -Force "$project/Assets", "$project/Packages", "$project/ProjectSettings" | Out-Null
+          'm_EditorVersion: 2022.3.22f1' | Set-Content -Encoding utf8 "$project/ProjectSettings/ProjectVersion.txt"
+          '{"dependencies":{}}' | Set-Content -Encoding utf8 "$project/Packages/manifest.json"
+          $before = (Get-FileHash "$project/Packages/manifest.json").Hash
+          $package = 'com.vrchat.core.vpm-resolver'
+          function PackageRequest($version, $digest) {
+            @{packages = @(@{
+              name = $package
+              version = $version
+              sha256 = $digest
+              url = "https://github.com/vrchat/packages/releases/download/resolvers/$package-$version.zip"
+            })} | ConvertTo-Json -Compress -Depth 4
+          }
+          $incompatible = PackageRequest '0.1.9' 'fb282e803c6691853a5bf1b64e10971c5388e9a3059dc671a4c476e414707b7a' |
+            & $installer plan $project $engine | ConvertFrom-Json
+          if ($LASTEXITCODE -eq 0 -or $incompatible.error -notlike '*incompatible with your unity version*') {
+            throw "Unexpected Unity compatibility result $(ConvertTo-Json -Compress -InputObject $incompatible)"
+          }
+          $version = '0.1.29'
+          $request = PackageRequest $version '81d3ab96bfa4f7a8efd6699f51400ae69a1dea56cddbe623d3e28500f075bcb9'
+          $preview = $request | & $installer plan $project $engine | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $preview.additions.name -ne $package -or $preview.additions.version -ne $version) {
+            throw "Unexpected install preview $(ConvertTo-Json -Compress -InputObject $preview)"
+          }
+          if ((Get-FileHash "$project/Packages/manifest.json").Hash -ne $before -or
+              (Test-Path "$project/Packages/vpm-manifest.json") -or (Test-Path "$project/Packages/$package")) {
+            throw 'The preview changed the active project'
+          }
+          $result = @{id = $preview.id} | ConvertTo-Json -Compress | & $installer apply $project $engine | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "Install failed $($result.error)" }
+          $installed = Get-Content -Raw "$project/Packages/$package/package.json" | ConvertFrom-Json
+          $lock = Get-Content -Raw "$project/Packages/vpm-manifest.json" | ConvertFrom-Json
+          if ($installed.version -ne $version -or $lock.locked.$package.version -ne $version -or
+              (Get-FileHash "$project/Packages/manifest.json").Hash -ne $before) {
+            throw 'The reviewed package was missing from the installed manifest or VPM lock'
+          }
+      - name: Build the preview archive and inspector
+        working-directory: dependency-finder
+        shell: pwsh
+        run: |
+          $manifest = Get-Content -Raw 'package.json' | ConvertFrom-Json
+          $archive = "$($manifest.name)-$($manifest.version).zip"
+          python -B 'Tools~/build_package.py' . 'Dist~' --listing-url 'https://example.test/dependency-finder/index.json' --archive-url "https://example.test/dependency-finder/$archive"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $listing = Get-Content -Raw 'Dist~/index.json' | ConvertFrom-Json
+          $listed = $listing.packages.($manifest.name).versions.($manifest.version)
+          if ($listing.id -ne $manifest.name -or $listed.displayName -ne $manifest.displayName -or
+              $listed.zipSHA256 -ine (Get-FileHash "Dist~/$archive").Hash) {
+            throw 'The VPM listing does not match the preview ZIP'
+          }
+          dotnet publish 'Tools~/inspector' -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o 'Dist~/inspector'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          '{"name":"Finder.Test","references":["Missing.Editor"]}' | Set-Content -Encoding utf8 'InstallerSmoke~/Assets/FinderTest.asmdef'
+          $report = & 'Dist~/inspector/dependency-finder-inspect.exe' 'InstallerSmoke~' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $report.references.reference.key -ne 'Missing.Editor' -or
+              $report.references.state -ne 'missingOnDisk') {
+            throw 'The inspector did not report the missing assembly from its native definition'
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dependency-finder-windows-preview
+          path: |
+            dependency-finder/Dist~/*.zip
+            dependency-finder/Dist~/*.sha256
+            dependency-finder/Dist~/inspector/dependency-finder-inspect.exe
+          if-no-files-found: error

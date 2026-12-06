@@ -1,0 +1,6 @@
+{
+  "name": "Hackebein.DependencyFinder.Editor",
+  "rootNamespace": "Hackebein.DependencyFinder",
+  "includePlatforms": ["Editor"],
+  "autoReferenced": false
+}

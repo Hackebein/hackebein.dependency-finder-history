@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>dependency-finder-inspect</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Editor/ReferenceReader.cs" Link="ReferenceReader.cs" />
+  </ItemGroup>
+</Project>
