@@ -59,32 +59,17 @@ namespace Hackebein.DependencyFinder
             root.style.paddingRight = 10;
             root.style.paddingTop = 8;
             root.style.paddingBottom = 8;
-            var state = FinderState.instance;
+            var state = FinderState.Current;
 
-            var toolbar = Row();
-            toolbar.style.flexWrap = Wrap.Wrap;
-            var rescan = new Button(() => _ = FinderScanner.ScanProject()) { text = "Scan project" };
-            rescan.SetEnabled(!FinderScanner.Busy && !working);
-            toolbar.Add(rescan);
-            var inspect = new Button(() =>
-            {
-                var path = EditorUtility.OpenFilePanel("Inspect Unity Package", "", "unitypackage");
-                if (!string.IsNullOrEmpty(path))
-                    _ = FinderScanner.Inspect(path);
-            }) { text = "Inspect Unity Package…" };
-            inspect.SetEnabled(!FinderScanner.Busy && !working);
-            toolbar.Add(inspect);
             var lookup = new Toggle("Public catalog lookup") { value = state.catalogEnabled };
-            lookup.tooltip = "Send unresolved GUIDs and assembly names to the public VPMM catalog.";
+            lookup.tooltip = "Send unresolved GUIDs and assembly names to the public VPMM catalog after an import.";
             lookup.SetEnabled(!FinderScanner.Busy && !working);
             lookup.RegisterValueChangedCallback(change =>
             {
                 state.catalogEnabled = change.newValue;
                 state.SaveState();
-                _ = FinderScanner.Recheck();
             });
-            toolbar.Add(lookup);
-            root.Add(toolbar);
+            root.Add(lookup);
 
             var ready = state.findings.Where(finding => finding.state == "ready" && finding.provider?.package != null)
                 .GroupBy(finding => finding.provider.package.Identity).ToArray();
@@ -93,8 +78,8 @@ namespace Hackebein.DependencyFinder
             var selected = ready.Where(group => !excluded.Contains(group.Key)).Select(group => group.First().provider.package).ToArray();
             root.Add(Text(operation ?? FinderScanner.Status ??
                 (ready.Length > 0 ? ready.Length + (ready.Length == 1 ? " package ready to review" : " packages ready to review")
-                    : uncertain.Length > 0 ? "Review missing references" : state.initialized || state.findings.Count > 0
-                        ? "No missing references found" : "Scan the project or inspect a Unity package.")));
+                    : uncertain.Length > 0 ? "Review missing references" : state.scannedImport
+                        ? "No missing references in imported assets." : "Import assets to check for missing references.")));
 
             var scroll = new ScrollView();
             scroll.style.flexGrow = 1;
@@ -118,7 +103,7 @@ namespace Hackebein.DependencyFinder
             AddGroup(scroll, "Needs review", uncertain, ready.Length == 0);
             AddGroup(scroll, "Already in project", present, false);
             if (state.skipped > 0)
-                scroll.Add(Text(state.skipped + " files skipped during inspection."));
+                scroll.Add(Text(state.skipped == 1 ? "1 file skipped." : state.skipped + " files skipped."));
             if (plan != null)
             {
                 var proposed = new Foldout { text = "Proposed changes (" + plan.additions.Length + ")", value = true };
@@ -130,18 +115,6 @@ namespace Hackebein.DependencyFinder
 
             var footer = Row();
             footer.style.justifyContent = Justify.FlexEnd;
-            if (!string.IsNullOrEmpty(state.importPath))
-            {
-                var import = new Button(() =>
-                {
-                    var path = state.importPath;
-                    state.importPath = null;
-                    state.SaveState();
-                    AssetDatabase.ImportPackage(path, true);
-                }) { text = "Import Unity package" };
-                import.SetEnabled(!working && !FinderScanner.Busy);
-                footer.Add(import);
-            }
             if (selected.Length > 0)
             {
                 var action = new Button(() => _ = InstallAction(selected))
@@ -175,8 +148,7 @@ namespace Hackebein.DependencyFinder
                 {
                     await FinderInstaller.Apply(plan);
                     plan = null;
-                    operation = "Packages installed. Checking references…";
-                    FinderScanner.ScheduleRecheck();
+                    operation = "Packages installed.";
                 }
             }
             catch (Exception error)

@@ -1,7 +1,7 @@
 {
   "name": "hackebein.dependency-finder",
   "displayName": "Hackebein's Dependency Finder",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "unity": "2022.3",
   "description": "Review missing package references in imported Unity assets and install approved dependencies with vrc-get.",
   "author": {

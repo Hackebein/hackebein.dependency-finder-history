@@ -25,13 +25,33 @@ namespace Hackebein.DependencyFinder
     [FilePath("Library/Hackebein/DependencyFinder/scan.asset", FilePathAttribute.Location.ProjectFolder)]
     internal sealed class FinderState : ScriptableSingleton<FinderState>
     {
-        public bool initialized;
+        [SerializeField] private bool importOnly;
+        public bool scannedImport;
         public bool catalogEnabled = true;
         public List<string> pending = new List<string>();
         public List<string> notified = new List<string>();
         public List<Finding> findings = new List<Finding>();
-        public string importPath;
         public int skipped;
+
+        internal static FinderState Current
+        {
+            get
+            {
+                var state = instance;
+                if (!state.importOnly)
+                {
+                    // Earlier versions stored manual scans and import results together.
+                    state.importOnly = true;
+                    state.pending.Clear();
+                    state.notified.Clear();
+                    state.findings.Clear();
+                    state.skipped = 0;
+                    state.SaveState();
+                }
+                return state;
+            }
+        }
+
         internal void SaveState() => Save(true);
     }
 
@@ -42,7 +62,7 @@ namespace Hackebein.DependencyFinder
         private static readonly string Root = Directory.GetParent(Application.dataPath).FullName;
         private static double nextScan;
         private static bool showPrompt;
-        private static bool refresh;
+        private static bool stateDirty;
         private static HashSet<string> changedDuringScan;
         internal static bool Busy { get; private set; }
         internal static string Status { get; private set; }
@@ -50,50 +70,53 @@ namespace Hackebein.DependencyFinder
 
         static FinderScanner()
         {
-            if (Application.isBatchMode)
-                return;
-            EditorApplication.update += Tick;
-            AssemblyReloadEvents.beforeAssemblyReload += () => FinderState.instance.SaveState();
-            EditorApplication.quitting += () => FinderState.instance.SaveState();
+            if (!Application.isBatchMode)
+                EditorApplication.update += Tick;
+            AssemblyReloadEvents.beforeAssemblyReload += SavePendingChanges;
+            EditorApplication.quitting += SavePendingChanges;
         }
 
-        internal static void RecordChanges(string[] imports, string[] deletes, string[] moves, string[] previousPaths, bool reloaded)
+        internal static void RecordChanges(string[] imports, string[] deletes, string[] previousPaths)
         {
-            if (Application.isBatchMode)
-                return;
-            var state = FinderState.instance;
-            if (!state.initialized)
+            var imported = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var path in imports)
             {
-                state.initialized = true;
-                state.SaveState();
-                return;
+                if (!ReferenceReader.SafeProjectPath(path) || path.EndsWith(".unitypackage", StringComparison.OrdinalIgnoreCase) ||
+                    path.EndsWith(".unitypackage.meta", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                imported.Add(path);
+                if (path.StartsWith("Assets/", StringComparison.Ordinal) && ReferenceReader.Supports(path))
+                    imported.UnionWith(AssetAndMeta(path));
             }
             var removed = new HashSet<string>(deletes.Concat(previousPaths).SelectMany(AssetAndMeta), StringComparer.Ordinal);
+            if (imported.Count == 0 && removed.Count == 0)
+                return;
+
+            var state = FinderState.Current;
             if (removed.Count > 0)
             {
                 changedDuringScan?.UnionWith(removed);
                 state.findings.RemoveAll(finding => removed.Contains(finding.reference.path));
                 state.pending.RemoveAll(removed.Contains);
-                refresh = true;
             }
-            var changed = imports.Concat(moves).ToArray();
-            var pending = new HashSet<string>(state.pending, StringComparer.Ordinal);
-            foreach (var item in changed)
+            if (imported.Count > 0)
             {
-                if (ReferenceReader.SafeAssetPath(item))
-                {
-                    if (ReferenceReader.Supports(item))
-                    {
-                        pending.UnionWith(AssetAndMeta(item));
-                        changedDuringScan?.UnionWith(AssetAndMeta(item));
-                    }
-                }
-                refresh |= item.StartsWith("Packages/", StringComparison.Ordinal);
-            }
-            state.pending = pending.OrderBy(path => path, StringComparer.Ordinal).Take(24000).ToList();
-            refresh |= reloaded && state.findings.Count > 0;
-            if (changed.Length > 0 || removed.Count > 0 || refresh)
+                changedDuringScan?.UnionWith(imported);
+                state.pending = state.pending.Union(imported, StringComparer.Ordinal)
+                    .OrderBy(path => path, StringComparer.Ordinal).Take(24000).ToList();
                 nextScan = EditorApplication.timeSinceStartup + 0.65;
+            }
+            stateDirty = true;
+            if (removed.Count > 0)
+                Changed?.Invoke();
+        }
+
+        private static void SavePendingChanges()
+        {
+            if (!stateDirty)
+                return;
+            FinderState.Current.SaveState();
+            stateDirty = false;
         }
 
         private static IEnumerable<string> AssetAndMeta(string path)
@@ -114,118 +137,48 @@ namespace Hackebein.DependencyFinder
                 PromptForNewFindings();
                 return;
             }
-            var state = FinderState.instance;
-            if (!string.IsNullOrEmpty(state.importPath))
-            {
-                if (refresh)
-                {
-                    refresh = false;
-                    _ = Inspect(state.importPath);
-                }
-                return;
-            }
-            if (state.pending.Count != 0 || refresh)
-            {
-                var checkExisting = refresh;
-                refresh = false;
-                _ = ScanPaths(state.pending.Take(24000).ToArray(), checkExisting, true);
-            }
-        }
-
-        internal static Task ScanProject()
-        {
-            var paths = AssetDatabase.GetAllAssetPaths().Where(path => ReferenceReader.SafeAssetPath(path) && ReferenceReader.Supports(path))
-                .SelectMany(AssetAndMeta).Distinct().Take(24000).ToArray();
-            FinderState.instance.importPath = null;
-            return ScanPaths(paths, true, false);
-        }
-
-        internal static async Task Inspect(string path)
-        {
-            if (Busy || FinderInstaller.Busy || EditorApplication.isCompiling)
-                return;
-            Busy = true;
-            Status = "Inspecting Unity package…";
-            Changed?.Invoke();
-            try
-            {
-                var defines = ActiveDefines();
-                var scan = await Task.Run(() => ReferenceReader.ReadUnityPackage(path, ParseDefinition, defines));
-                var findings = await Resolve(scan.References);
-                var state = FinderState.instance;
-                state.importPath = path;
-                state.findings = findings;
-                state.skipped = scan.Skipped;
-                state.SaveState();
-                Status = null;
-            }
-            catch (Exception error)
-            {
-                Status = error.Message;
-            }
-            finally
-            {
-                Busy = false;
-                Changed?.Invoke();
-            }
-        }
-
-        internal static async Task Recheck()
-        {
-            if (Busy)
-                return;
-            var state = FinderState.instance;
-            if (!string.IsNullOrEmpty(state.importPath))
-                await Inspect(state.importPath);
+            if (FinderState.Current.pending.Count > 0)
+                _ = ScanPendingImports();
             else
-                await ScanPaths(Array.Empty<string>(), true, false);
+                SavePendingChanges();
         }
 
-        internal static void ScheduleRecheck()
+        private static async Task ScanPendingImports()
         {
-            refresh = true;
-            nextScan = EditorApplication.timeSinceStartup + 0.65;
-        }
-
-        private static async Task ScanPaths(string[] paths, bool checkExisting, bool prompt)
-        {
-            if (Busy || FinderInstaller.Busy)
+            var state = FinderState.Current;
+            if (Busy || FinderInstaller.Busy || state.pending.Count == 0)
                 return;
+            var paths = state.pending.ToArray();
+            var changedPaths = new HashSet<string>(paths, StringComparer.Ordinal);
             Busy = true;
             changedDuringScan = new HashSet<string>(StringComparer.Ordinal);
             Status = "Checking package references…";
             Changed?.Invoke();
-            var state = FinderState.instance;
-            var changedPaths = new HashSet<string>(paths, StringComparer.Ordinal);
-            var existing = string.IsNullOrEmpty(state.importPath) ? state.findings : new List<Finding>();
             try
             {
                 var defines = ActiveDefines();
                 var scan = await Task.Run(() => ReadAssets(paths, defines));
-                if (checkExisting)
-                    scan.References.AddRange(existing.Where(finding => !changedPaths.Contains(finding.reference.path)).Select(finding => finding.reference));
+                // A newly imported asset can satisfy a reference from an earlier import.
+                scan.References.AddRange(state.findings.Where(finding => !changedPaths.Contains(finding.reference.path))
+                    .Select(finding => finding.reference));
                 var findings = await Resolve(scan.References);
-                if (!checkExisting)
-                    findings.InsertRange(0, existing.Where(finding => !changedPaths.Contains(finding.reference.path)));
-                state.importPath = null;
                 state.findings = findings.Where(finding => !changedDuringScan.Contains(finding.reference.path)).Take(4096).ToList();
-                state.pending.RemoveAll(path => changedPaths.Contains(path) && !changedDuringScan.Contains(path));
-                if (paths.Length != 0)
-                    state.skipped = scan.Skipped;
-                state.SaveState();
+                state.scannedImport = true;
+                state.skipped = scan.Skipped;
                 Status = null;
-                showPrompt |= prompt;
+                showPrompt = true;
             }
             catch (Exception error)
             {
-                state.pending.RemoveAll(path => changedPaths.Contains(path) && !changedDuringScan.Contains(path));
-                state.SaveState();
                 Status = error.Message;
             }
             finally
             {
+                state.pending.RemoveAll(path => changedPaths.Contains(path) && !changedDuringScan.Contains(path));
+                stateDirty = true;
                 changedDuringScan = null;
                 Busy = false;
+                SavePendingChanges();
                 Changed?.Invoke();
             }
         }
@@ -236,7 +189,8 @@ namespace Hackebein.DependencyFinder
             long budget = 32L * 1024 * 1024;
             foreach (var path in paths)
             {
-                if (!ReferenceReader.SafeAssetPath(path))
+                if (!ReferenceReader.SafeProjectPath(path) || !path.StartsWith("Assets/", StringComparison.Ordinal) ||
+                    !ReferenceReader.Supports(path))
                     continue;
                 try
                 {
@@ -304,7 +258,7 @@ namespace Hackebein.DependencyFinder
             }
 
             var missing = findings.Where(finding => finding.state == "review" && string.IsNullOrEmpty(finding.localPath)).ToArray();
-            if (!FinderState.instance.catalogEnabled || missing.Length == 0)
+            if (!FinderState.Current.catalogEnabled || missing.Length == 0)
                 return findings;
             try
             {
@@ -345,7 +299,7 @@ namespace Hackebein.DependencyFinder
             catch (Exception)
             {
                 foreach (var finding in missing)
-                    finding.reason = "Catalog lookup is unavailable. Rescan to retry.";
+                    finding.reason = "Catalog lookup is unavailable.";
             }
             return findings;
         }
@@ -366,7 +320,7 @@ namespace Hackebein.DependencyFinder
         {
             if (FinderWindow.IsOpen)
                 return;
-            var state = FinderState.instance;
+            var state = FinderState.Current;
             var known = new HashSet<string>(state.notified, StringComparer.Ordinal);
             var added = state.findings.Where(finding => finding.state == "ready" && !known.Contains(finding.reference.Identity)).ToArray();
             if (added.Length == 0)
@@ -386,7 +340,10 @@ namespace Hackebein.DependencyFinder
     internal sealed class FinderImportHook : AssetPostprocessor
     {
         private static void OnPostprocessAllAssets(string[] importedAssets, string[] deletedAssets,
-            string[] movedAssets, string[] movedFromAssetPaths, bool didDomainReload) =>
-            FinderScanner.RecordChanges(importedAssets, deletedAssets, movedAssets, movedFromAssetPaths, didDomainReload);
+            string[] movedAssets, string[] movedFromAssetPaths, bool didDomainReload)
+        {
+            if (!Application.isBatchMode)
+                FinderScanner.RecordChanges(importedAssets, deletedAssets, movedFromAssetPaths);
+        }
     }
 }

@@ -21,9 +21,6 @@ jobs:
         with:
           go-version-file: dependency-finder/Tools~/installer/go.mod
           cache: false
-      - uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 8.0.x
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -88,7 +85,7 @@ jobs:
               (Get-FileHash "$project/Packages/manifest.json").Hash -ne $before) {
             throw 'The reviewed package was missing from the installed manifest or VPM lock'
           }
-      - name: Build the preview archive and inspector
+      - name: Build the preview archive
         working-directory: dependency-finder
         shell: pwsh
         run: |
@@ -102,19 +99,10 @@ jobs:
               $listed.zipSHA256 -ine (Get-FileHash "Dist~/$archive").Hash) {
             throw 'The VPM listing does not match the preview ZIP'
           }
-          dotnet publish 'Tools~/inspector' -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o 'Dist~/inspector'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          '{"name":"Finder.Test","references":["Missing.Editor"]}' | Set-Content -Encoding utf8 'InstallerSmoke~/Assets/FinderTest.asmdef'
-          $report = & 'Dist~/inspector/dependency-finder-inspect.exe' 'InstallerSmoke~' | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $report.references.reference.key -ne 'Missing.Editor' -or
-              $report.references.state -ne 'missingOnDisk') {
-            throw 'The inspector did not report the missing assembly from its native definition'
-          }
       - uses: actions/upload-artifact@v4
         with:
           name: dependency-finder-windows-preview
           path: |
             dependency-finder/Dist~/*.zip
             dependency-finder/Dist~/*.sha256
-            dependency-finder/Dist~/inspector/dependency-finder-inspect.exe
           if-no-files-found: error
