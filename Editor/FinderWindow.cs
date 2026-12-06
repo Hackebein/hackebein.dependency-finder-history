@@ -39,16 +39,26 @@ namespace Hackebein.DependencyFinder
             if (instance == this)
                 instance = null;
             FinderScanner.Changed -= RefreshFindings;
+            if (!working)
+                ClearPlan();
         }
 
         public void CreateGUI() => Draw();
 
         private void RefreshFindings()
         {
-            plan = null;
             if (!working)
+            {
+                ClearPlan();
                 operation = null;
+            }
             Draw();
+        }
+
+        private void ClearPlan()
+        {
+            FinderInstaller.Discard(plan);
+            plan = null;
         }
 
         private void Draw()
@@ -93,7 +103,7 @@ namespace Hackebein.DependencyFinder
                         excluded.Remove(group.Key);
                     else
                         excluded.Add(group.Key);
-                    plan = null;
+                    ClearPlan();
                     Draw();
                 });
                 selectedPackage.SetEnabled(!working);
@@ -124,7 +134,7 @@ namespace Hackebein.DependencyFinder
                 };
                 action.SetEnabled(!working && !FinderScanner.Busy && FinderInstaller.Available);
                 if (!FinderInstaller.Available)
-                    action.tooltip = "The Windows install helper is unavailable for this package.";
+                    action.tooltip = "Installing packages requires the bundled Windows vrc-get executable.";
                 footer.Add(action);
             }
             root.Add(footer);
@@ -147,19 +157,22 @@ namespace Hackebein.DependencyFinder
                 else
                 {
                     await FinderInstaller.Apply(plan);
-                    plan = null;
+                    ClearPlan();
                     operation = "Packages installed.";
                 }
             }
             catch (Exception error)
             {
-                plan = null;
+                ClearPlan();
                 operation = error.Message;
             }
             finally
             {
                 working = false;
-                Draw();
+                if (this)
+                    Draw();
+                else
+                    ClearPlan();
             }
         }
 

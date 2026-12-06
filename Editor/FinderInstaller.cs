@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -10,42 +9,21 @@ using PackageInfo = UnityEditor.PackageManager.PackageInfo;
 
 namespace Hackebein.DependencyFinder
 {
-    [Serializable]
-    internal sealed class InstallPackage
-    {
-        public string name;
-        public string version;
-        public string sha256;
-        public string url;
-    }
-
-    [Serializable]
-    internal sealed class InstallPlan
-    {
-        public string id;
-        public InstallPackage[] additions = Array.Empty<InstallPackage>();
-        public string error = null;
-    }
-
     internal static class FinderInstaller
     {
-        [Serializable] private sealed class PlanInput { public InstallPackage[] packages; }
-
         private static string ProjectRoot => Directory.GetParent(Application.dataPath).FullName;
-        private static string ToolsPath
+
+        private static string Executable
         {
             get
             {
                 var package = PackageInfo.FindForAssembly(typeof(FinderInstaller).Assembly);
-                return package == null ? "" : Path.Combine(package.resolvedPath, "Tools~", "win-x64");
+                return package == null ? null : Path.Combine(package.resolvedPath, "Tools~", "win-x64", "vrc-get.exe");
             }
         }
 
         internal static bool Busy { get; private set; }
-        internal static bool Available => Application.platform == RuntimePlatform.WindowsEditor &&
-            !string.IsNullOrEmpty(ToolsPath) &&
-            File.Exists(Path.Combine(ToolsPath, "dependency-finder-install.exe")) &&
-            File.Exists(Path.Combine(ToolsPath, "vrc-get.exe"));
+        internal static bool Available => Application.platform == RuntimePlatform.WindowsEditor && File.Exists(Executable);
 
         internal static string ProjectSdk()
         {
@@ -60,8 +38,11 @@ namespace Hackebein.DependencyFinder
         internal static bool UnsupportedSdk(string project, string required) => project == "both" || required == "both" ||
             (project == "avatars" && required == "worlds") || (project == "worlds" && required == "avatars");
 
-        internal static Task<InstallPlan> Plan(IEnumerable<CatalogPackage> packages)
+        internal static async Task<InstallPlan> Plan(IEnumerable<CatalogPackage> packages)
         {
+            if (Busy || !Available || ProjectSdk() == "both")
+                throw new InvalidOperationException("Package installation is unavailable for this project.");
+            var installer = new VpmInstaller(ProjectRoot, Executable);
             var entries = packages.Select(package => new InstallPackage
             {
                 name = package.name, version = package.version, sha256 = package.archiveSha256,
@@ -70,64 +51,63 @@ namespace Hackebein.DependencyFinder
                         Uri.EscapeDataString(package.version) + "/" + Uri.EscapeDataString(package.archiveSha256)
                     : package.downloadUrl
             }).ToArray();
-            return Run("plan", JsonUtility.ToJson(new PlanInput { packages = entries }));
+
+            Busy = true;
+            InstallPlan plan = null;
+            try
+            {
+                plan = await Task.Run(() => installer.Preview(entries));
+                CheckProject(plan);
+                return plan;
+            }
+            catch
+            {
+                Discard(plan);
+                throw;
+            }
+            finally
+            {
+                Busy = false;
+            }
         }
 
-        internal static async Task<InstallPlan> Apply(InstallPlan plan)
+        internal static async Task Apply(InstallPlan plan)
         {
-            if (EditorApplication.isCompiling || EditorApplication.isUpdating || EditorApplication.isPlayingOrWillChangePlaymode)
+            if (Busy || EditorApplication.isCompiling || EditorApplication.isUpdating || EditorApplication.isPlayingOrWillChangePlaymode)
                 throw new InvalidOperationException("Wait for Unity to finish importing or exit Play Mode.");
+            CheckProject(plan);
+
+            Busy = true;
             AssetDatabase.DisallowAutoRefresh();
             EditorApplication.LockReloadAssemblies();
             try
             {
-                return await Run("apply", JsonUtility.ToJson(new InstallPlan { id = plan.id }));
+                await Task.Run(() => plan.Installer.Apply(plan));
             }
             finally
             {
+                Busy = false;
                 EditorApplication.UnlockReloadAssemblies();
                 AssetDatabase.AllowAutoRefresh();
                 AssetDatabase.Refresh();
             }
         }
 
-        private static async Task<InstallPlan> Run(string command, string input)
+        internal static void Discard(InstallPlan plan)
         {
-            if (Busy || !Available || ProjectSdk() == "both")
-                throw new InvalidOperationException("The install helper is unavailable for this project.");
-            Busy = true;
-            try
+            if (plan != null)
+                _ = Task.Run(() => plan.Installer.Discard(plan));
+        }
+
+        private static void CheckProject(InstallPlan plan)
+        {
+            if (UnsupportedSdk(ProjectSdk(), plan.Sdk))
+                throw new InvalidOperationException("Installation unsupported for this project's VRChat SDK.");
+            foreach (var guid in plan.LegacyGuids)
             {
-                using (var process = new Process())
-                {
-                    process.StartInfo = new ProcessStartInfo
-                    {
-                        FileName = Path.Combine(ToolsPath, "dependency-finder-install.exe"),
-                        Arguments = command + " \"" + ProjectRoot + "\" \"" + Path.Combine(ToolsPath, "vrc-get.exe") + "\"",
-                        WorkingDirectory = ProjectRoot,
-                        UseShellExecute = false,
-                        RedirectStandardInput = true,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true,
-                        CreateNoWindow = true
-                    };
-                    if (!process.Start())
-                        throw new InvalidOperationException("The install helper could not start.");
-                    var output = process.StandardOutput.ReadToEndAsync();
-                    var error = process.StandardError.ReadToEndAsync();
-                    await process.StandardInput.WriteAsync(input);
-                    process.StandardInput.Close();
-                    await Task.WhenAll(output, error);
-                    await Task.Run(() => process.WaitForExit());
-                    var plan = string.IsNullOrEmpty(output.Result) ? null : JsonUtility.FromJson<InstallPlan>(output.Result);
-                    if (process.ExitCode != 0 || plan == null || !string.IsNullOrEmpty(plan.error))
-                        throw new InvalidOperationException(plan?.error ?? "The install helper failed. Check the Unity Console.");
-                    return plan;
-                }
-            }
-            finally
-            {
-                Busy = false;
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                if (!string.IsNullOrEmpty(path) && path.StartsWith("Assets/", StringComparison.Ordinal))
+                    throw new InvalidOperationException("The installation would replace a legacy asset at " + path + ".");
             }
         }
     }

@@ -19,7 +19,6 @@ def build(package, output, listing_url=None, archive_url=None, previous_listing=
         package / "README.md.meta",
         package / "Editor.meta",
         engine,
-        package / "Tools~/win-x64/dependency-finder-install.exe",
         package / "Tools~/win-x64/vrc-get-LICENSE.txt",
     ]
     files.extend(path for path in (package / "Editor").rglob("*") if path.is_file())
