@@ -8,20 +8,20 @@ import zipfile
 
 def build(package, output, listing_url=None, archive_url=None, previous_listing=None):
     manifest = json.loads((package / "package.json").read_text(encoding="utf-8"))
-    engine = package / "Tools~/win-x64/vrc-get.exe"
+    engine = package / "Editor/vrc-get~/vrc-get.exe"
     expected_engine = "99cb2e23ab9903ca0d31f9bb6951b50fa855555f33d80679c5a656d6b52ec7ee"
     if hashlib.sha256(engine.read_bytes()).hexdigest() != expected_engine:
         raise ValueError("Unexpected vrc-get Windows x64 digest")
-    files = [
+    files = {
         package / "package.json",
         package / "package.json.meta",
         package / "README.md",
         package / "README.md.meta",
         package / "Editor.meta",
         engine,
-        package / "Tools~/win-x64/vrc-get-LICENSE.txt",
-    ]
-    files.extend(path for path in (package / "Editor").rglob("*") if path.is_file())
+        engine.with_name("vrc-get-LICENSE.txt"),
+    }
+    files.update(path for path in (package / "Editor").rglob("*") if path.is_file())
     output.mkdir(parents=True, exist_ok=True)
     archive_path = output / f"{manifest['name']}-{manifest['version']}.zip"
     with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:

@@ -3,9 +3,10 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <LangVersion>9.0</LangVersion>
+    <DependencyFinderRoot Condition="'$(DependencyFinderRoot)' == ''">$(MSBuildProjectDirectory)/../../..</DependencyFinderRoot>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../Editor/VpmInstaller.cs" />
+    <Compile Include="$(DependencyFinderRoot)/Editor/VpmInstaller.cs" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.2" />
   </ItemGroup>
 </Project>

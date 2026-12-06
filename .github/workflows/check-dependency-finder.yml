@@ -5,7 +5,7 @@ on:
     paths:
       - Editor/**
       - Editor.meta
-      - Tools~/**
+      - .github/dependency-finder/**
       - package.json
       - package.json.meta
       - README.md
@@ -32,22 +32,22 @@ jobs:
       - name: Verify the pinned package manager
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force 'Tools~/win-x64' | Out-Null
-          $engine = 'Tools~/win-x64/vrc-get.exe'
+          New-Item -ItemType Directory -Force 'Editor/vrc-get~' | Out-Null
+          $engine = 'Editor/vrc-get~/vrc-get.exe'
           Invoke-WebRequest 'https://github.com/vrc-get/vrc-get/releases/download/v1.9.3/x86_64-pc-windows-msvc-vrc-get.exe' -OutFile $engine
           if ((Get-FileHash -Algorithm SHA256 $engine).Hash -ine '99cb2e23ab9903ca0d31f9bb6951b50fa855555f33d80679c5a656d6b52ec7ee') {
             throw 'Unexpected vrc-get archive digest'
           }
-          Invoke-WebRequest 'https://raw.githubusercontent.com/vrc-get/vrc-get/v1.9.3/LICENSE' -OutFile 'Tools~/win-x64/vrc-get-LICENSE.txt'
+          Invoke-WebRequest 'https://raw.githubusercontent.com/vrc-get/vrc-get/v1.9.3/LICENSE' -OutFile 'Editor/vrc-get~/vrc-get-LICENSE.txt'
       - name: Install dependencies in a Unity project
         shell: pwsh
-        run: dotnet run --configuration Release --project 'Tools~/InstallerSmoke' -- 'Tools~/win-x64/vrc-get.exe' 'InstallerSmoke~'
+        run: dotnet run --configuration Release --project '.github/dependency-finder/InstallerSmoke' -- 'Editor/vrc-get~/vrc-get.exe' 'InstallerSmoke~'
       - name: Build the preview archive
         shell: pwsh
         run: |
           $manifest = Get-Content -Raw 'package.json' | ConvertFrom-Json
           $archive = "$($manifest.name)-$($manifest.version).zip"
-          python -B 'Tools~/build_package.py' . 'Dist~' --listing-url 'https://example.test/dependency-finder/index.json' --archive-url "https://example.test/dependency-finder/$archive"
+          python -B '.github/dependency-finder/build_package.py' . 'Dist~' --listing-url 'https://example.test/dependency-finder/index.json' --archive-url "https://example.test/dependency-finder/$archive"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $listing = Get-Content -Raw 'Dist~/index.json' | ConvertFrom-Json
           $listed = $listing.packages.($manifest.name).versions.($manifest.version)

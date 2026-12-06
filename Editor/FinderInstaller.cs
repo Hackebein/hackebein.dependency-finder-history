@@ -18,7 +18,7 @@ namespace Hackebein.DependencyFinder
             get
             {
                 var package = PackageInfo.FindForAssembly(typeof(FinderInstaller).Assembly);
-                return package == null ? null : Path.Combine(package.resolvedPath, "Tools~", "win-x64", "vrc-get.exe");
+                return package == null ? null : Path.Combine(package.resolvedPath, "Editor", "vrc-get~", "vrc-get.exe");
             }
         }
 
