@@ -17,6 +17,18 @@
           },
           "url": "https://github.com/Hackebein/hackebein.dependency-finder/releases/download/dependency-finder-v0.1.0-beta.1/hackebein.dependency-finder-0.1.0-beta.1.zip",
           "zipSHA256": "891287902a0cd12d18621e5b08a05240db90df78bc76f7e97409a3bee01723df"
+        },
+        "0.1.0-beta.2": {
+          "name": "hackebein.dependency-finder",
+          "displayName": "Hackebein's Dependency Finder",
+          "version": "0.1.0-beta.2",
+          "unity": "2022.3",
+          "description": "Review missing package references in imported Unity assets and install approved dependencies with vrc-get.",
+          "author": {
+            "name": "Hackebein"
+          },
+          "url": "https://github.com/Hackebein/hackebein.dependency-finder/releases/download/dependency-finder-v0.1.0-beta.2/hackebein.dependency-finder-0.1.0-beta.2.zip",
+          "zipSHA256": "32e769f7c517fc2a7fc78e1e274a40a53d0a95a388c1eb39a41c252af60b6276"
         }
       }
     }
