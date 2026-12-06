@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -6,86 +8,112 @@ using Hackebein.DependencyFinder;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
+const string upmContents = "{\"dependencies\":{}}";
 const string resolver = "com.vrchat.core.vpm-resolver";
-const string originalUpm = "{\"dependencies\":{}}";
+const string leaf = "hackebein.fixture.leaf";
+const string consumer = "hackebein.fixture.consumer";
+const string needsWorlds = "hackebein.fixture.needs-worlds";
+const string needsAvatars = "hackebein.fixture.needs-avatars";
+const string sdkVersion = "99.0.0";
 var executable = Path.GetFullPath(args[0]);
-var project = Path.GetFullPath(args[1]);
-if (Directory.Exists(project))
+var fixture = Path.GetFullPath(args[1]);
+if (Directory.Exists(fixture))
     throw new InvalidOperationException("Use a new fixture directory.");
-Directory.CreateDirectory(Path.Combine(project, "Assets"));
-Directory.CreateDirectory(Path.Combine(project, "Packages"));
-Directory.CreateDirectory(Path.Combine(project, "ProjectSettings"));
-File.WriteAllText(Path.Combine(project, "ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 2022.3.22f1\n");
-var upm = Path.Combine(project, "Packages/manifest.json");
-var vpm = Path.Combine(project, VpmProject.Manifest);
-var installed = Path.Combine(project, "Packages", resolver);
-File.WriteAllText(upm, originalUpm);
+
+var project = CreateProject("Open Unity project");
 var installer = new VpmInstaller(project, executable);
-var stable = Package("0.1.29", "81d3ab96bfa4f7a8efd6699f51400ae69a1dea56cddbe623d3e28500f075bcb9");
-var incompatible = Package("0.1.9", "fb282e803c6691853a5bf1b64e10971c5388e9a3059dc671a4c476e414707b7a");
+await Reject(() => installer.Install(resolver, "0.1.9"), "incompatible with this Unity version");
+Pass(!File.Exists(Path.Combine(project, "Packages/vpm-manifest.json")), "the incompatible package writes no VPM manifest");
+Pass(await installer.Install(resolver, "0.1.29"), "a single install adds the official Resolver to the open project");
+Pass(HasPackage(project, resolver, "0.1.29"), "the Resolver files and lock are in the open project");
+Pass(!await installer.Install(resolver, "0.1.29"), "an installed package at the requested version is left alone");
+Pass(File.ReadAllText(Path.Combine(project, "Packages/manifest.json")) == upmContents &&
+    !Directory.Exists(Path.Combine(project, "Library/Hackebein/DependencyFinder/Install")), "the installer uses the open project without a staging project");
 
-File.WriteAllText(vpm, "{\"locked\":{\"com.vrchat.avatars\":{},\"com.vrchat.worlds\":{}}}");
-await Reject(() => installer.Preview(new[] { stable }), "would combine the Avatars and Worlds SDKs");
-File.Delete(vpm);
-await Reject(() => installer.Preview(new[] { incompatible }), "incompatible with your unity version");
-await Reject(() => installer.Preview(new[] { Package(stable.version, new string('0', 64)) }), "does not match the catalog digest");
-Unmodified();
-
-var preview = await installer.Preview(new[] { stable });
-Pass(preview.additions.Single().version == stable.version, "the pinned CLI preview resolves the requested package");
-Unmodified();
-File.WriteAllText(upm, originalUpm + "\n");
-await Reject(() => Task.Run(() => installer.Apply(preview)), "Project packages changed after the preview");
-Pass(!Directory.Exists(installed) && !File.Exists(vpm), "a stale preview writes no package or VPM manifest");
-File.WriteAllText(upm, originalUpm);
-
-var work = Path.Combine(project, "Library/Hackebein/DependencyFinder/Install");
-var staged = Path.Combine(work, preview.Receipt.id, "Project/Packages", resolver);
-Directory.Move(staged, installed);
-File.WriteAllText(Path.Combine(work, "applying.json"), JsonConvert.SerializeObject(preview.Receipt));
-preview = await installer.Preview(new[] { stable });
-Unmodified();
-Pass(!File.Exists(Path.Combine(work, "applying.json")), "the next preview recovers an interrupted install");
-
-installer.Apply(preview);
-var manifest = JObject.Parse(File.ReadAllText(vpm));
-Pass((string)manifest["locked"][resolver]["version"] == stable.version &&
-    JObject.Parse(File.ReadAllText(Path.Combine(installed, "package.json")))["version"].Value<string>() == stable.version &&
-    File.ReadAllText(upm) == originalUpm, "apply installs the reviewed package and writes its VPM lock");
-
-var existing = Path.Combine(project, "existing-manifest");
-Directory.CreateDirectory(Path.Combine(existing, "Packages"));
-Directory.CreateDirectory(Path.Combine(existing, "ProjectSettings"));
-File.Copy(Path.Combine(project, "ProjectSettings/ProjectVersion.txt"), Path.Combine(existing, "ProjectSettings/ProjectVersion.txt"));
-File.WriteAllText(Path.Combine(existing, "Packages/manifest.json"), originalUpm);
-var existingManifest = Path.Combine(existing, VpmProject.Manifest);
-const string initialVpm = "{\"dependencies\":{},\"locked\":{}}";
-File.WriteAllText(existingManifest, initialVpm);
-var existingInstaller = new VpmInstaller(existing, executable);
-var existingPreview = await existingInstaller.Preview(new[] { stable });
-Pass(File.ReadAllText(existingManifest) == initialVpm, "review preserves a pre-existing VPM manifest");
-existingInstaller.Apply(existingPreview);
-Pass((string)JObject.Parse(File.ReadAllText(existingManifest))["locked"][resolver]["version"] == stable.version,
-    "apply replaces a pre-existing VPM manifest with the reviewed lock");
-
-InstallPackage Package(string version, string digest) => new InstallPackage
+var localSources = new List<string>();
+try
 {
-    name = resolver, version = version, sha256 = digest,
-    url = $"https://github.com/vrchat/packages/releases/download/resolvers/{resolver}-{version}.zip"
-};
+    await Register(leaf, "1.0.0");
+    await Register(consumer, "1.0.0", leaf, "1.0.0");
+    var avatars = await Register(VpmInstaller.Avatars, sdkVersion);
+    var worlds = await Register(VpmInstaller.Worlds, sdkVersion);
+    await Register(needsWorlds, "1.0.0", VpmInstaller.Worlds, sdkVersion);
+    await Register(needsAvatars, "1.0.0", VpmInstaller.Avatars, sdkVersion);
 
-void Unmodified() => Pass(!Directory.Exists(installed) && !File.Exists(vpm) && File.ReadAllText(upm) == originalUpm,
-    "the review leaves the active project untouched");
+    var additive = CreateProject("Project with a transitive dependency");
+    Pass(await new VpmInstaller(additive, executable).Install(consumer, "1.0.0") &&
+        HasPackage(additive, consumer, "1.0.0") && HasPackage(additive, leaf, "1.0.0"),
+        "vrc-get's prompt is answered for compatible dependency additions");
+
+    await CheckOppositeSdk("Avatars project", VpmInstaller.Avatars, avatars, VpmInstaller.Worlds, needsWorlds);
+    await CheckOppositeSdk("Worlds project", VpmInstaller.Worlds, worlds, VpmInstaller.Avatars, needsAvatars);
+}
+finally
+{
+    foreach (var source in localSources)
+        await UserPackage("remove", source);
+}
+
+string CreateProject(string name)
+{
+    var path = Path.Combine(fixture, name);
+    Directory.CreateDirectory(Path.Combine(path, "Assets"));
+    Directory.CreateDirectory(Path.Combine(path, "Packages"));
+    Directory.CreateDirectory(Path.Combine(path, "ProjectSettings"));
+    File.WriteAllText(Path.Combine(path, "ProjectSettings/ProjectVersion.txt"), "m_EditorVersion: 2022.3.22f1\n");
+    File.WriteAllText(Path.Combine(path, "Packages/manifest.json"), upmContents);
+    return path;
+}
+
+async Task<string> Register(string name, string version, string dependency = null, string required = null)
+{
+    var path = Path.Combine(fixture, "Sources", name);
+    Directory.CreateDirectory(path);
+    var manifest = new JObject { ["name"] = name, ["version"] = version };
+    if (dependency != null)
+        manifest["vpmDependencies"] = new JObject { [dependency] = required };
+    File.WriteAllText(Path.Combine(path, "package.json"), manifest.ToString(Formatting.None));
+    await UserPackage("add", path);
+    localSources.Add(path);
+    return path;
+}
+
+async Task UserPackage(string action, string path)
+{
+    var start = new ProcessStartInfo { FileName = executable, UseShellExecute = false };
+    foreach (var argument in new[] { "user-package", action, path })
+        start.ArgumentList.Add(argument);
+    using var process = Process.Start(start);
+    await process.WaitForExitAsync();
+    if (process.ExitCode != 0)
+        throw new InvalidOperationException("Could not " + action + " fixture package " + path);
+}
+
+async Task CheckOppositeSdk(string label, string existing, string source, string opposite, string dependsOnOpposite)
+{
+    var path = CreateProject(label);
+    var current = Path.Combine(path, "Packages", existing);
+    Directory.CreateDirectory(current);
+    File.Copy(Path.Combine(source, "package.json"), Path.Combine(current, "package.json"));
+    var target = new VpmInstaller(path, executable);
+    await Reject(() => target.Install(opposite, sdkVersion), VpmInstaller.SdkConflict);
+    await Reject(() => target.Install(dependsOnOpposite, "1.0.0"), VpmInstaller.SdkConflict);
+    Pass(Directory.GetDirectories(Path.Combine(path, "Packages")).Single() == current &&
+        !File.Exists(Path.Combine(path, "Packages/vpm-manifest.json")), label + " blocks direct and transitive opposite SDK installs");
+}
+
+static bool HasPackage(string project, string name, string version)
+{
+    var file = Path.Combine(project, "Packages", name, "package.json");
+    var vpm = Path.Combine(project, "Packages/vpm-manifest.json");
+    return File.Exists(file) && (string)JObject.Parse(File.ReadAllText(file))["version"] == version &&
+        (string)JObject.Parse(File.ReadAllText(vpm))["locked"]?[name]?["version"] == version;
+}
 
 static async Task Reject(Func<Task> attempt, string reason)
 {
     try { await attempt(); }
     catch (InvalidOperationException error) when (error.Message.Contains(reason, StringComparison.OrdinalIgnoreCase))
-    {
-        Console.WriteLine("PASS " + reason);
-        return;
-    }
-    catch (InvalidDataException error) when (error.Message.Contains(reason, StringComparison.OrdinalIgnoreCase))
     {
         Console.WriteLine("PASS " + reason);
         return;

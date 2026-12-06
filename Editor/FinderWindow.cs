@@ -14,7 +14,6 @@ namespace Hackebein.DependencyFinder
         private const int AdditionalFileCount = 16;
         private static FinderWindow instance;
         private readonly HashSet<string> excluded = new HashSet<string>(StringComparer.Ordinal);
-        private InstallPlan plan;
         private string operation;
         private bool working;
 
@@ -39,27 +38,11 @@ namespace Hackebein.DependencyFinder
             if (instance == this)
                 instance = null;
             FinderScanner.Changed -= RefreshFindings;
-            if (!working)
-                ClearPlan();
         }
 
         public void CreateGUI() => Draw();
 
-        private void RefreshFindings()
-        {
-            if (!working)
-            {
-                ClearPlan();
-                operation = null;
-            }
-            Draw();
-        }
-
-        private void ClearPlan()
-        {
-            FinderInstaller.Discard(plan);
-            plan = null;
-        }
+        private void RefreshFindings() => Draw();
 
         private void Draw()
         {
@@ -82,12 +65,12 @@ namespace Hackebein.DependencyFinder
             root.Add(lookup);
 
             var ready = state.findings.Where(finding => finding.state == "ready" && finding.provider?.package != null)
-                .GroupBy(finding => finding.provider.package.Identity).ToArray();
+                .GroupBy(finding => finding.provider.package.name + "@" + finding.provider.package.version).ToArray();
             var uncertain = state.findings.Where(finding => finding.state == "review").ToArray();
             var present = state.findings.Where(finding => finding.state == "present").ToArray();
             var selected = ready.Where(group => !excluded.Contains(group.Key)).Select(group => group.First().provider.package).ToArray();
             root.Add(Text(operation ?? FinderScanner.Status ??
-                (ready.Length > 0 ? ready.Length + (ready.Length == 1 ? " package ready to review" : " packages ready to review")
+                (ready.Length > 0 ? ready.Length + (ready.Length == 1 ? " package ready to install" : " packages ready to install")
                     : uncertain.Length > 0 ? "Review missing references" : state.scannedImport
                         ? "No missing references in imported assets." : "Import assets to check for missing references.")));
 
@@ -103,7 +86,7 @@ namespace Hackebein.DependencyFinder
                         excluded.Remove(group.Key);
                     else
                         excluded.Add(group.Key);
-                    ClearPlan();
+                    operation = null;
                     Draw();
                 });
                 selectedPackage.SetEnabled(!working);
@@ -114,13 +97,6 @@ namespace Hackebein.DependencyFinder
             AddGroup(scroll, "Already in project", present, false);
             if (state.skipped > 0)
                 scroll.Add(Text(state.skipped == 1 ? "1 file skipped." : state.skipped + " files skipped."));
-            if (plan != null)
-            {
-                var proposed = new Foldout { text = "Proposed changes (" + plan.additions.Length + ")", value = true };
-                foreach (var package in plan.additions)
-                    proposed.Add(Text(package.name + " " + package.version));
-                scroll.Add(proposed);
-            }
             root.Add(scroll);
 
             var footer = Row();
@@ -129,8 +105,7 @@ namespace Hackebein.DependencyFinder
             {
                 var action = new Button(() => _ = InstallAction(selected))
                 {
-                    text = plan == null ? "Review install" : "Install " + plan.additions.Length +
-                        (plan.additions.Length == 1 ? " package" : " packages")
+                    text = selected.Length == 1 ? "Install package" : "Install " + selected.Length + " packages"
                 };
                 action.SetEnabled(!working && !FinderScanner.Busy && FinderInstaller.Available);
                 if (!FinderInstaller.Available)
@@ -145,25 +120,16 @@ namespace Hackebein.DependencyFinder
             if (working)
                 return;
             working = true;
-            operation = plan == null ? "Preparing install preview…" : "Installing selected packages…";
+            operation = "Installing selected packages…";
             Draw();
             try
             {
-                if (plan == null)
-                {
-                    plan = await FinderInstaller.Plan(selected);
-                    operation = "Review the proposed package changes.";
-                }
-                else
-                {
-                    await FinderInstaller.Apply(plan);
-                    ClearPlan();
-                    operation = "Packages installed.";
-                }
+                var installed = await FinderInstaller.Install(selected);
+                operation = installed == 0 ? "Selected packages are already installed." :
+                    installed == 1 ? "Package installed." : installed + " selected packages installed.";
             }
             catch (Exception error)
             {
-                ClearPlan();
                 operation = error.Message;
             }
             finally
@@ -171,8 +137,6 @@ namespace Hackebein.DependencyFinder
                 working = false;
                 if (this)
                     Draw();
-                else
-                    ClearPlan();
             }
         }
 

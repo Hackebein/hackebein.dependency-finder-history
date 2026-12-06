@@ -15,7 +15,6 @@ namespace Hackebein.DependencyFinder
         public string version = null;
         public string archiveSha256 = null;
         public string displayName = null;
-        public string downloadUrl = null;
         public string[] sources = Array.Empty<string>();
         public bool indexEligible = false;
         public string sdk = null;

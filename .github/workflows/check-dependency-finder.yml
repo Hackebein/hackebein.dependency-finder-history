@@ -39,7 +39,7 @@ jobs:
             throw 'Unexpected vrc-get archive digest'
           }
           Invoke-WebRequest 'https://raw.githubusercontent.com/vrc-get/vrc-get/v1.9.3/LICENSE' -OutFile 'Tools~/win-x64/vrc-get-LICENSE.txt'
-      - name: Preview and apply an official VPM package
+      - name: Install dependencies in a Unity project
         shell: pwsh
         run: dotnet run --configuration Release --project 'Tools~/InstallerSmoke' -- 'Tools~/win-x64/vrc-get.exe' 'InstallerSmoke~'
       - name: Build the preview archive

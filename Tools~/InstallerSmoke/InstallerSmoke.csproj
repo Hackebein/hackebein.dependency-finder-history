@@ -6,8 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Editor/VpmInstaller.cs" />
-    <Compile Include="../../Editor/VpmProject.cs" />
-    <Compile Include="../../Editor/PackageArchive.cs" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.2" />
   </ItemGroup>
 </Project>

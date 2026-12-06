@@ -9,6 +9,6 @@ This preview supports installation on Windows x64 in Unity 2022 and Unity 6.
 
 When a missing package is found, choose **Open** to see which imported files need it. **Ignore** closes the prompt. You can reopen the review from **Hackebein › Dependency Finder**.
 
-Choose **Review install** to see what vrc-get will add, then **Install** to apply the changes. If a publisher is missing from your package sources, add it in your package manager and try again. Avatars and Worlds dependencies require the corresponding SDK project.
+Choose **Install** to add the selected packages to the open Unity project with vrc-get. If a publisher is missing from your package sources, add it in your package manager and try again. Avatars and Worlds dependencies require the corresponding SDK project.
 
 Turn off **Public catalog lookup** to keep future checks local. The lookup sends missing GUIDs and assembly names to VPMM.

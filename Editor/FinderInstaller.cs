@@ -28,9 +28,9 @@ namespace Hackebein.DependencyFinder
         internal static string ProjectSdk()
         {
             var registered = PackageInfo.GetAllRegisteredPackages();
-            var avatars = registered.Any(package => package.name == "com.vrchat.avatars") ||
+            var avatars = registered.Any(package => package.name == VpmInstaller.Avatars) ||
                 Directory.Exists(Path.Combine(Application.dataPath, "VRCSDK", "SDK3A"));
-            var worlds = registered.Any(package => package.name == "com.vrchat.worlds") ||
+            var worlds = registered.Any(package => package.name == VpmInstaller.Worlds) ||
                 Directory.Exists(Path.Combine(Application.dataPath, "VRCSDK", "SDK3"));
             return avatars && worlds ? "both" : avatars ? "avatars" : worlds ? "worlds" : "";
         }
@@ -38,51 +38,41 @@ namespace Hackebein.DependencyFinder
         internal static bool UnsupportedSdk(string project, string required) => project == "both" || required == "both" ||
             (project == "avatars" && required == "worlds") || (project == "worlds" && required == "avatars");
 
-        internal static async Task<InstallPlan> Plan(IEnumerable<CatalogPackage> packages)
-        {
-            if (Busy || !Available || ProjectSdk() == "both")
-                throw new InvalidOperationException("Package installation is unavailable for this project.");
-            var installer = new VpmInstaller(ProjectRoot, Executable);
-            var entries = packages.Select(package => new InstallPackage
-            {
-                name = package.name, version = package.version, sha256 = package.archiveSha256,
-                url = string.IsNullOrEmpty(package.downloadUrl)
-                    ? CatalogClient.Origin + "/files/" + Uri.EscapeDataString(package.name) + "/" +
-                        Uri.EscapeDataString(package.version) + "/" + Uri.EscapeDataString(package.archiveSha256)
-                    : package.downloadUrl
-            }).ToArray();
-
-            Busy = true;
-            InstallPlan plan = null;
-            try
-            {
-                plan = await Task.Run(() => installer.Preview(entries));
-                CheckProject(plan);
-                return plan;
-            }
-            catch
-            {
-                Discard(plan);
-                throw;
-            }
-            finally
-            {
-                Busy = false;
-            }
-        }
-
-        internal static async Task Apply(InstallPlan plan)
+        internal static async Task<int> Install(IReadOnlyList<CatalogPackage> packages)
         {
             if (Busy || EditorApplication.isCompiling || EditorApplication.isUpdating || EditorApplication.isPlayingOrWillChangePlaymode)
                 throw new InvalidOperationException("Wait for Unity to finish importing or exit Play Mode.");
-            CheckProject(plan);
+            if (!Available)
+                throw new InvalidOperationException("Installing packages requires the bundled Windows vrc-get executable.");
+
+            var sdk = ProjectSdk();
+            var addsAvatars = packages.Any(package => package.sdk == "avatars" || package.name == VpmInstaller.Avatars);
+            var addsWorlds = packages.Any(package => package.sdk == "worlds" || package.name == VpmInstaller.Worlds);
+            if (packages.Any(package => UnsupportedSdk(sdk, package.sdk)) ||
+                (addsAvatars && (addsWorlds || sdk == "worlds")) || (addsWorlds && sdk == "avatars"))
+                throw new InvalidOperationException(VpmInstaller.SdkConflict);
+            if (packages.GroupBy(package => package.name).Any(group => group.Select(package => package.version).Distinct().Count() > 1))
+                throw new InvalidOperationException("Select one version of each package.");
+
+            var registered = PackageInfo.GetAllRegisteredPackages()
+                .ToDictionary(package => package.name, package => package.version, StringComparer.Ordinal);
+            var installer = new VpmInstaller(ProjectRoot, Executable, registered);
+            var installed = 0;
 
             Busy = true;
             AssetDatabase.DisallowAutoRefresh();
             EditorApplication.LockReloadAssemblies();
             try
             {
-                await Task.Run(() => plan.Installer.Apply(plan));
+                foreach (var package in packages)
+                    if (await Task.Run(() => installer.Install(package.name, package.version, package.sdk)))
+                        installed++;
+                return installed;
+            }
+            catch (Exception error) when (installed > 0)
+            {
+                var finished = installed == 1 ? "Installed 1 selected package. " : "Installed " + installed + " selected packages. ";
+                throw new InvalidOperationException(finished + error.Message, error);
             }
             finally
             {
@@ -90,24 +80,6 @@ namespace Hackebein.DependencyFinder
                 EditorApplication.UnlockReloadAssemblies();
                 AssetDatabase.AllowAutoRefresh();
                 AssetDatabase.Refresh();
-            }
-        }
-
-        internal static void Discard(InstallPlan plan)
-        {
-            if (plan != null)
-                _ = Task.Run(() => plan.Installer.Discard(plan));
-        }
-
-        private static void CheckProject(InstallPlan plan)
-        {
-            if (UnsupportedSdk(ProjectSdk(), plan.Sdk))
-                throw new InvalidOperationException("Installation unsupported for this project's VRChat SDK.");
-            foreach (var guid in plan.LegacyGuids)
-            {
-                var path = AssetDatabase.GUIDToAssetPath(guid);
-                if (!string.IsNullOrEmpty(path) && path.StartsWith("Assets/", StringComparison.Ordinal))
-                    throw new InvalidOperationException("The installation would replace a legacy asset at " + path + ".");
             }
         }
     }

@@ -5,328 +5,169 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Threading;
 using System.Threading.Tasks;
-using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace Hackebein.DependencyFinder
 {
-    internal sealed class InstallPackage
-    {
-        public string name;
-        public string version;
-        public string sha256;
-        public string url;
-    }
-
-    internal sealed class InstallReceipt
-    {
-        public string id;
-        public byte[] beforeManifest;
-        public byte[] afterManifest;
-        public InstallPackage[] additions;
-        public Dictionary<string, string> trees;
-    }
-
-    internal sealed class InstallPlan
-    {
-        internal VpmInstaller Installer { get; }
-        internal VpmProject Before { get; }
-        internal InstallReceipt Receipt { get; }
-        internal string Sdk { get; }
-        internal string[] LegacyGuids { get; }
-        internal InstallPackage[] additions => Receipt.additions;
-
-        internal InstallPlan(VpmInstaller installer, VpmProject before, InstallReceipt receipt, string sdk, string[] legacyGuids)
-        {
-            Installer = installer;
-            Before = before;
-            Receipt = receipt;
-            Sdk = sdk;
-            LegacyGuids = legacyGuids;
-        }
-    }
-
     internal sealed class VpmInstaller
     {
+        internal const string Avatars = "com.vrchat.avatars";
+        internal const string Worlds = "com.vrchat.worlds";
+        internal const string SdkConflict = "Installation unsupported. Avatars and Worlds SDKs cannot be combined.";
+
+        private const string Confirmation = "Do you want to apply those changes? [y/n] ";
+        private const string InstallHeading = "You're installing the following packages:";
         private static readonly Regex PackageName = new Regex(@"\A[a-z0-9][a-z0-9.-]{1,253}\z");
-        private static readonly Regex Version = new Regex(@"\A[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.+-]+)?\z");
-        private static readonly Regex Sha256 = new Regex(@"\A[a-fA-F0-9]{64}\z");
-        private static readonly Regex PlanId = new Regex(@"\Aplan-[a-f0-9]{1,32}\z");
-        private static readonly string[] ResolverConflicts =
+        private static readonly Regex PackageVersion = new Regex(@"\A[0-9]+\.[0-9]+\.[0-9]+(?:[-+][A-Za-z0-9.+-]+)?\z");
+        private static readonly Regex InstallLine = new Regex(@"\A- ([a-z0-9][a-z0-9.-]+) version (\S+)(?: \(yanked\))?\z");
+        private static readonly (string Marker, string Message)[] ResolverConflicts =
         {
-            "**Those changes conflicts with the following packages**",
-            "**Those packages are incompatible with your unity version**",
-            "**Those directories are will be removed**",
-            "You're removing the following legacy assets:",
-            "You're removing the following packages:"
+            ("You're removing the following packages:", "This install would remove existing packages."),
+            ("You're removing the following legacy assets:", "This install would remove legacy assets."),
+            ("**Those changes conflicts with the following packages**", "The selected package conflicts with existing packages."),
+            ("**Those packages are incompatible with your unity version**", "The selected package is incompatible with this Unity version."),
+            ("**Those directories are will be removed**", "This install would remove existing package folders.")
         };
 
-        private readonly string root;
+        private readonly string project;
         private readonly string executable;
-        private readonly string work;
-        private string Journal => Path.Combine(work, "applying.json");
+        private readonly IReadOnlyDictionary<string, string> registered;
 
-        internal VpmInstaller(string project, string executable)
+        internal VpmInstaller(string project, string executable, IReadOnlyDictionary<string, string> registered = null)
         {
-            root = Path.GetFullPath(project);
+            this.project = Path.GetFullPath(project);
             this.executable = executable;
-            work = Path.Combine(root, "Library", "Hackebein", "DependencyFinder", "Install");
+            this.registered = registered ?? new Dictionary<string, string>();
         }
 
-        internal async Task<InstallPlan> Preview(InstallPackage[] requested)
+        internal async Task<bool> Install(string name, string version, string sdk = null)
         {
-            if (requested.Length == 0 || requested.Length > 16 ||
-                requested.Any(item => !ValidPackage(item) || !Sha256.IsMatch(item.sha256 ?? "")) ||
-                requested.Select(item => item.name).Distinct(StringComparer.Ordinal).Count() != requested.Length)
-                throw new InvalidOperationException("Select between one and sixteen distinct packages with known archive digests.");
-
-            using var operation = Lock();
-            Recover();
-            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(4));
-            var before = VpmProject.Read(root);
-            before.CheckSdk(root);
-            var id = "plan-" + Guid.NewGuid().ToString("N");
-            var stage = Stage(id);
-            var keep = false;
-            try
+            if (!PackageName.IsMatch(name ?? "") || !PackageVersion.IsMatch(version ?? ""))
+                throw new InvalidOperationException("The selected package has an invalid name or version.");
+            var installed = InstalledPackages();
+            var problem = CheckSdk(installed, new[] { name }, sdk);
+            if (problem != null)
+                throw new InvalidOperationException(problem);
+            if (installed.Contains(name))
             {
-                if ((await Run("--version", root, timeout.Token)).Trim() != "vrc-get 1.9.3")
-                    throw new InvalidOperationException("Dependency Finder requires the bundled vrc-get 1.9.3.");
-                before.Stage(stage);
-                foreach (var package in requested)
-                    await Run($"install {package.name} {package.version} --project \"{stage}\" --yes", stage, timeout.Token);
-
-                var after = VpmProject.Read(stage);
-                before.RequireAdditionsOnly(after);
-                var sdk = after.CheckSdk(root);
-                var locked = VpmProject.ObjectField(after.VpmManifest["locked"]);
-                var additions = after.Packages.Keys.Except(before.Packages.Keys, StringComparer.Ordinal).Select(name =>
-                {
-                    var manifest = after.Packages[name];
-                    var item = new InstallPackage { name = name, version = (string)manifest["version"] };
-                    if (!ValidPackage(item) || (string)manifest["name"] != name || (string)locked[name]?["version"] != item.version)
-                        throw new InvalidDataException("The staged package has no matching VPM lock for " + name + ".");
-                    return item;
-                }).ToArray();
-                foreach (var package in requested)
-                    if (!additions.Any(item => item.name == package.name && item.version == package.version))
-                        throw new InvalidOperationException("vrc-get did not add the selected version of " + package.name + ".");
-
-                var guids = CheckLegacy(before, after, additions);
-                var trees = new Dictionary<string, string>(StringComparer.Ordinal);
-                var archivePath = Path.Combine(work, id, "verified.zip");
-                foreach (var item in additions)
-                {
-                    var files = PackageArchive.ReadFiles(Path.Combine(stage, "Packages", item.name));
-                    var selected = requested.FirstOrDefault(package => package.name == item.name);
-                    if (selected != null)
-                        await PackageArchive.Verify(selected, archivePath, files, timeout.Token);
-                    trees.Add(item.name, PackageArchive.TreeDigest(files));
-                }
-                File.Delete(archivePath);
-                var receipt = new InstallReceipt
-                {
-                    id = id, beforeManifest = before.ManifestBytes, afterManifest = after.ManifestBytes,
-                    additions = additions, trees = trees
-                };
-                keep = true;
-                return new InstallPlan(this, before, receipt, sdk, guids);
+                var existing = (string)ReadManifest("Packages/" + name + "/package.json")["version"];
+                if (existing == null)
+                    registered.TryGetValue(name, out existing);
+                if (existing == version)
+                    return false;
+                throw new InvalidOperationException(name + " is already installed. Use your package manager to change its version.");
             }
-            finally
-            {
-                if (!keep)
-                    RemoveStage(id);
-            }
-        }
 
-        internal void Apply(InstallPlan plan)
-        {
-            using var operation = Lock();
-            Recover();
-            var before = VpmProject.Read(root);
-            if (!plan.Before.Matches(before))
-                throw new InvalidOperationException("Project packages changed after the preview. Review the install again.");
-
-            var receipt = plan.Receipt;
-            var stage = Stage(receipt.id);
-            var after = VpmProject.Read(stage);
-            before.RequireAdditionsOnly(after);
-            after.CheckSdk(root);
-            CheckLegacy(before, after, receipt.additions);
-            if (!VpmProject.SameBytes(after.ManifestBytes, receipt.afterManifest) ||
-                !after.Packages.Keys.Except(before.Packages.Keys, StringComparer.Ordinal).ToHashSet().SetEquals(receipt.trees.Keys))
-                throw new InvalidOperationException("The staged packages no longer match the preview.");
-            foreach (var item in receipt.additions)
-                RequireReviewedFiles(Path.Combine(stage, "Packages", item.name), receipt, item.name);
-
-            var folder = Path.GetDirectoryName(stage);
-            var savedReceipt = Path.Combine(folder, "applying.json");
-            var manifest = Path.Combine(folder, "vpm-manifest.new");
-            File.WriteAllBytes(manifest, receipt.afterManifest);
-            File.WriteAllText(savedReceipt, JsonConvert.SerializeObject(receipt));
-            File.Move(savedReceipt, Journal);
-            try
-            {
-                foreach (var item in receipt.additions)
-                    Directory.Move(Path.Combine(stage, "Packages", item.name), Path.Combine(root, "Packages", item.name));
-                if (!before.Matches(VpmProject.Read(root, receipt.trees.Keys.ToHashSet(StringComparer.Ordinal))))
-                    throw new InvalidOperationException("Project packages changed during the install.");
-                var target = Path.Combine(root, VpmProject.Manifest);
-                if (before.ManifestBytes == null)
-                    File.Move(manifest, target);
-                else
-                    File.Replace(manifest, target, null);
-            }
-            finally
-            {
-                Recover();
-            }
-        }
-
-        internal void Discard(InstallPlan plan)
-        {
-            if (!File.Exists(Journal))
-                RemoveStage(plan.Receipt.id);
-        }
-
-        private FileStream Lock()
-        {
-            var path = root;
-            foreach (var name in new[] { "Library", "Hackebein", "DependencyFinder", "Install" })
-            {
-                path = Path.Combine(path, name);
-                Directory.CreateDirectory(path);
-                VpmProject.RequireOrdinaryDirectory(path);
-            }
-            return new FileStream(Path.Combine(work, "transaction.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        }
-
-        private string Stage(string id) => Path.Combine(work, id, "Project");
-
-        private void Recover()
-        {
-            var bytes = VpmProject.ReadFile(Journal);
-            if (bytes == null)
-                return;
-            var receipt = JsonConvert.DeserializeObject<InstallReceipt>(Encoding.UTF8.GetString(bytes));
-            if (receipt == null || !PlanId.IsMatch(receipt.id ?? "") || receipt.afterManifest == null ||
-                receipt.trees == null || receipt.additions == null || receipt.additions.Any(item =>
-                    !ValidPackage(item) || !receipt.trees.TryGetValue(item.name, out var tree) || !Sha256.IsMatch(tree ?? "")))
-                throw new InvalidDataException("The interrupted install has an invalid receipt.");
-
-            var stage = Stage(receipt.id);
-            VpmProject.RequireOrdinaryDirectory(Path.Combine(root, "Packages"));
-            var manifest = VpmProject.ReadFile(Path.Combine(root, VpmProject.Manifest));
-            // A missing package can already be in the lock, so the manifest bytes may be identical.
-            var beforeMatches = VpmProject.SameBytes(manifest, receipt.beforeManifest);
-            var committed = VpmProject.SameBytes(manifest, receipt.afterManifest) && (!beforeMatches ||
-                receipt.additions.All(item => !Directory.Exists(Path.Combine(stage, "Packages", item.name))));
-            if (!committed)
-            {
-                if (!beforeMatches)
-                    throw new InvalidOperationException("The VPM manifest changed outside Dependency Finder. Review the interrupted install.");
-                VpmProject.RequireOrdinaryDirectory(Path.Combine(work, receipt.id));
-                VpmProject.RequireOrdinaryDirectory(stage);
-                VpmProject.RequireOrdinaryDirectory(Path.Combine(stage, "Packages"));
-            }
-            foreach (var item in receipt.additions)
-            {
-                var staged = Path.Combine(stage, "Packages", item.name);
-                if (!committed && Directory.Exists(staged))
-                    continue;
-                var live = Path.Combine(root, "Packages", item.name);
-                RequireReviewedFiles(live, receipt, item.name);
-                if (!committed)
-                    Directory.Move(live, staged);
-            }
-            File.Delete(Journal);
-            RemoveStage(receipt.id);
-        }
-
-        private static void RequireReviewedFiles(string path, InstallReceipt receipt, string name)
-        {
-            if (!Directory.Exists(path) || PackageArchive.TreeDigest(path) != receipt.trees[name])
-                throw new InvalidOperationException("The files for " + name + " changed outside Dependency Finder.");
-        }
-
-        private string[] CheckLegacy(VpmProject before, VpmProject after, InstallPackage[] additions)
-        {
-            var guids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var item in additions)
-            {
-                var manifest = after.Packages[item.name];
-                if (manifest["legacyPackages"] is JArray names && names.Values<string>().Any(before.Packages.ContainsKey))
-                    throw new InvalidOperationException(item.name + " would replace an existing package.");
-                foreach (var field in new[] { "legacyFiles", "legacyFolders" })
-                {
-                    foreach (var entry in VpmProject.ObjectField(manifest[field]).Properties())
-                    {
-                        var path = Path.GetFullPath(Path.Combine(root, entry.Name));
-                        if (Path.IsPathRooted(entry.Name) || !path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException(item.name + " declares an invalid legacy path.");
-                        if (File.Exists(path) || Directory.Exists(path))
-                            throw new InvalidOperationException(item.name + " would replace a legacy file or folder.");
-                        var guid = (string)entry.Value;
-                        if (guid?.Length == 32)
-                            guids.Add(guid);
-                    }
-                }
-            }
-            return guids.ToArray();
-        }
-
-        private void RemoveStage(string id)
-        {
-            var directory = Path.Combine(work, id);
-            try
-            {
-                if (Directory.Exists(directory) && (File.GetAttributes(directory) & FileAttributes.ReparsePoint) == 0)
-                {
-                    Directory.Delete(directory, true);
-                }
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-        }
-
-        private async Task<string> Run(string arguments, string directory, CancellationToken token)
-        {
-            token.ThrowIfCancellationRequested();
             using var process = new Process
             {
                 StartInfo = new ProcessStartInfo
                 {
-                    FileName = executable, Arguments = arguments, WorkingDirectory = directory,
-                    UseShellExecute = false, CreateNoWindow = true,
+                    FileName = executable, Arguments = $"install {name} {version} --project \"{project}\"",
+                    WorkingDirectory = project, UseShellExecute = false, CreateNoWindow = true,
                     RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
                     StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
                 }
             };
             if (!process.Start())
                 throw new InvalidOperationException("Could not start the bundled vrc-get.");
-            process.StandardInput.Close();
-            var reading = Task.WhenAll(process.StandardOutput.ReadToEndAsync(), process.StandardError.ReadToEndAsync());
-            var exited = Task.Run(() => process.WaitForExit());
-            if (await Task.WhenAny(exited, Task.Delay(Timeout.Infinite, token)) != exited)
+
+            var errors = process.StandardError.ReadToEndAsync();
+            var output = new StringBuilder();
+            var buffer = new char[1024];
+            string refusal = null;
+            var replied = false;
+            int count;
+            while ((count = await process.StandardOutput.ReadAsync(buffer, 0, buffer.Length)) > 0)
             {
-                if (!process.HasExited)
-                    process.Kill();
-                await exited;
-                throw new TimeoutException("vrc-get timed out while preparing the install.");
+                output.Append(buffer, 0, count);
+                if (!replied && output.ToString().EndsWith(Confirmation, StringComparison.Ordinal))
+                {
+                    // vrc-get 1.9.3 prompts before applying more than the requested package or handling a conflict.
+                    try
+                    {
+                        refusal = CheckConfirmation(output.ToString(), name, version, sdk);
+                    }
+                    catch (Exception error)
+                    {
+                        refusal = "Could not check the proposed changes. " + error.Message;
+                    }
+                    await process.StandardInput.WriteLineAsync(refusal == null ? "y" : "n");
+                    process.StandardInput.Close();
+                    replied = true;
+                }
             }
-            await exited;
-            var output = string.Join("\n", await reading).Trim();
-            if (process.ExitCode != 0 || ResolverConflicts.Any(output.Contains))
+            await Task.Run(() => process.WaitForExit());
+            var errorText = (await errors).Trim();
+            if (refusal != null)
+                throw new InvalidOperationException(refusal);
+            if (process.ExitCode != 0)
             {
-                var end = output.Length > 800 ? output.Substring(output.Length - 800) : output;
-                throw new InvalidOperationException("vrc-get could not prepare the install. " + end);
+                var details = (output + "\n" + errorText).Trim();
+                var end = details.Length > 800 ? details.Substring(details.Length - 800) : details;
+                throw new InvalidOperationException("vrc-get could not install " + name + ". " + end);
             }
-            return output;
+            return true;
         }
 
-        private static bool ValidPackage(InstallPackage item) => item != null &&
-            PackageName.IsMatch(item.name ?? "") && Version.IsMatch(item.version ?? "");
+        private string CheckConfirmation(string output, string name, string version, string sdk)
+        {
+            var lines = output.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+            var heading = Array.IndexOf(lines, InstallHeading);
+            var packages = lines.Skip(heading + 1).TakeWhile(line => line.StartsWith("- ", StringComparison.Ordinal))
+                .Select(line => InstallLine.Match(line)).ToArray();
+            var installed = InstalledPackages();
+            var changes = packages.Where(match => match.Success).Select(match => match.Groups[1].Value).ToArray();
+            var problem = CheckSdk(installed, changes, sdk);
+            if (problem != null)
+                return problem;
+
+            var conflict = ResolverConflicts.FirstOrDefault(item => output.Contains(item.Marker)).Message;
+            if (conflict != null)
+                return "Installation unsupported. " + conflict;
+            if (heading < 0 || packages.Any(match => !match.Success) || !packages.Any(match =>
+                    match.Groups[1].Value == name && match.Groups[2].Value == version))
+                return "vrc-get asked to confirm changes that could not be verified. Use your package manager to review them.";
+            if (changes.Any(installed.Contains))
+                return "This install would change an existing package. Use your package manager to apply those changes.";
+            return null;
+        }
+
+        private HashSet<string> InstalledPackages()
+        {
+            var names = new HashSet<string>(registered.Keys, StringComparer.Ordinal);
+            names.UnionWith(Directory.EnumerateDirectories(Path.Combine(project, "Packages")).Select(Path.GetFileName));
+            names.UnionWith(Names(ReadManifest("Packages/manifest.json")["dependencies"]));
+            return names;
+        }
+
+        private string CheckSdk(HashSet<string> installed, IEnumerable<string> additions, string sdk)
+        {
+            var vpm = ReadManifest("Packages/vpm-manifest.json");
+            var packages = new HashSet<string>(installed, StringComparer.Ordinal);
+            packages.UnionWith(Names(vpm["locked"]));
+            packages.UnionWith(Names(vpm["dependencies"]));
+
+            var legacy = Path.Combine(project, "Assets", "VRCSDK");
+            var addsAvatars = additions.Contains(Avatars);
+            var addsWorlds = additions.Contains(Worlds);
+            var avatars = addsAvatars || packages.Contains(Avatars) || sdk == "avatars" || Directory.Exists(Path.Combine(legacy, "SDK3A"));
+            var worlds = addsWorlds || packages.Contains(Worlds) || sdk == "worlds" || Directory.Exists(Path.Combine(legacy, "SDK3"));
+            if ((avatars && worlds) || sdk == "both")
+                return SdkConflict;
+            if ((addsAvatars || addsWorlds) && Directory.Exists(legacy))
+                return "Installation unsupported. Migrate the legacy VRChat SDK first.";
+            return null;
+        }
+
+        private JObject ReadManifest(string relativePath)
+        {
+            var path = Path.Combine(project, relativePath);
+            return File.Exists(path) ? JObject.Parse(File.ReadAllText(path)) : new JObject();
+        }
+
+        private static IEnumerable<string> Names(JToken token) => token is JObject map
+            ? map.Properties().Select(property => property.Name)
+            : Enumerable.Empty<string>();
     }
 }
