@@ -26,9 +26,6 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.x
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - name: Verify the pinned package manager
         shell: pwsh
         run: |
@@ -42,19 +39,16 @@ jobs:
       - name: Install dependencies in a Unity project
         shell: pwsh
         run: dotnet run --configuration Release --project '.github/dependency-finder/InstallerSmoke' -- 'Editor/vrc-get~/vrc-get.exe' 'InstallerSmoke~'
-      - name: Build the preview archive
+      - name: Build the VPM ZIP
         shell: pwsh
         run: |
-          $manifest = Get-Content -Raw 'package.json' | ConvertFrom-Json
-          $archive = "$($manifest.name)-$($manifest.version).zip"
-          python -B '.github/dependency-finder/build_package.py' . 'Dist~' --listing-url 'https://example.test/dependency-finder/index.json' --archive-url "https://example.test/dependency-finder/$archive"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $listing = Get-Content -Raw 'Dist~/index.json' | ConvertFrom-Json
-          $listed = $listing.packages.($manifest.name).versions.($manifest.version)
-          if ($listing.id -ne $manifest.name -or $listed.displayName -ne $manifest.displayName -or
-              $listed.zipSHA256 -ine (Get-FileHash "Dist~/$archive").Hash) {
-            throw 'The VPM listing does not match the preview ZIP'
-          }
+          $manifest = Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json
+          $fileName = "$($manifest.name)-$($manifest.version).zip"
+          $archive = Join-Path 'Dist~' $fileName
+          New-Item -ItemType Directory -Force 'Dist~' | Out-Null
+          Compress-Archive -LiteralPath 'package.json', 'package.json.meta', 'README.md', 'README.md.meta', 'Editor', 'Editor.meta' -DestinationPath $archive
+          $sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha256  $fileName" | Set-Content -LiteralPath "$archive.sha256" -Encoding utf8NoBOM
       - uses: actions/upload-artifact@v4
         with:
           name: dependency-finder-windows-preview
