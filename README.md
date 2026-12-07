@@ -2,6 +2,8 @@
 
 Dependency Finder checks for missing references after Unity imports your assets. It looks up unresolved GUIDs and assembly names in the public VPMM catalog.
 
+![Dependency Finder showing VRCFury selected and the Worlds SDK blocked](Editor/Documentation~/dependency-finder.png)
+
 This preview supports installation on Windows x64 in Unity 2022 and Unity 6.
 
 - Add the [VPM listing](https://raw.githubusercontent.com/Hackebein/hackebein.dependency-finder/main/index.json) to VCC or ALCOM.
