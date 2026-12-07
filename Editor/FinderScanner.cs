@@ -27,7 +27,6 @@ namespace Hackebein.DependencyFinder
     {
         [SerializeField] private bool importOnly;
         public bool scannedImport;
-        public bool catalogEnabled = true;
         public List<string> pending = new List<string>();
         public List<string> notified = new List<string>();
         public List<Finding> findings = new List<Finding>();
@@ -258,7 +257,7 @@ namespace Hackebein.DependencyFinder
             }
 
             var missing = findings.Where(finding => finding.state == "review" && string.IsNullOrEmpty(finding.localPath)).ToArray();
-            if (!FinderState.Current.catalogEnabled || missing.Length == 0)
+            if (missing.Length == 0)
                 return findings;
             try
             {

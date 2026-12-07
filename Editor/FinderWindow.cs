@@ -4,7 +4,6 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using UnityEditor;
-using UnityEditor.UIElements;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -19,7 +18,6 @@ namespace Hackebein.DependencyFinder
         private readonly HashSet<string> excluded = new HashSet<string>(StringComparer.Ordinal);
         private string operation;
         private bool working;
-        private bool showResolved;
 
         internal static bool IsOpen => instance != null;
 
@@ -66,12 +64,8 @@ namespace Hackebein.DependencyFinder
                 .GroupBy(finding => finding.provider.package.name + "@" + finding.provider.package.version).ToArray();
             var ready = packages.Where(IsInstallable).ToArray();
             var unassigned = GroupFiles(missing.Where(finding => finding.provider?.package == null));
-            var resolved = state.findings.Where(finding => finding.state == "present").ToArray();
 
-            var header = Styled(new VisualElement(), "finder-header");
-            header.Add(Text("Missing packages", "finder-title"));
-            header.Add(SettingsMenu(state, resolved.Length > 0));
-            root.Add(header);
+            root.Add(Text("Missing packages", "finder-title"));
 
             var status = Text("", "finder-status");
             var footer = Styled(new VisualElement(), "finder-footer");
@@ -106,13 +100,6 @@ namespace Hackebein.DependencyFinder
             if (missing.Length == 0)
                 scroll.Add(Text(state.scannedImport ? "No missing package references." :
                     "Import assets to check for missing packages.", "finder-empty"));
-            if (showResolved && resolved.Length > 0)
-            {
-                var files = GroupFiles(resolved);
-                var group = Styled(new Foldout { text = $"Resolved files ({files.Length})", value = true }, "finder-group");
-                AddFiles(group, files);
-                scroll.Add(group);
-            }
             if (state.skipped > 0)
                 scroll.Add(Text(state.skipped == 1 ? "1 file couldn't be checked." :
                     $"{state.skipped} files couldn't be checked.", "finder-notice"));
@@ -122,27 +109,6 @@ namespace Hackebein.DependencyFinder
             root.Add(footer);
             RefreshSelection();
         }
-
-        private ToolbarMenu SettingsMenu(FinderState state, bool hasResolved)
-        {
-            var menu = Styled(new ToolbarMenu { text = "Settings" }, "finder-settings");
-            menu.tooltip = "The public catalog uses unresolved GUIDs and assembly names after imports.";
-            menu.menu.AppendAction("Public catalog lookup", _ =>
-            {
-                state.catalogEnabled = !state.catalogEnabled;
-                state.SaveState();
-            }, _ => FinderScanner.Busy || working ? DropdownMenuAction.Status.Disabled : Checked(state.catalogEnabled));
-            if (hasResolved)
-                menu.menu.AppendAction("Show resolved files", _ =>
-                {
-                    showResolved = !showResolved;
-                    Draw();
-                }, _ => Checked(showResolved));
-            return menu;
-        }
-
-        private static DropdownMenuAction.Status Checked(bool value) =>
-            value ? DropdownMenuAction.Status.Checked : DropdownMenuAction.Status.Normal;
 
         private static bool IsInstallable(IEnumerable<Finding> findings) => findings.All(finding => finding.state == "ready");
 
