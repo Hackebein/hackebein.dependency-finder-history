@@ -30,6 +30,7 @@
 
 .finder-package,
 .finder-group,
+.finder-unassigned,
 .finder-empty {
     margin: 0 0 10px;
     background-color: var(--unity-colors-box-background);
@@ -46,19 +47,32 @@
     background-color: var(--unity-colors-inspector_titlebar-background);
 }
 
-.finder-package-toggle {
+.finder-package-heading {
+    flex-direction: row;
+    align-items: center;
     flex-grow: 1;
     flex-shrink: 1;
-    margin: 0;
     min-width: 0;
 }
 
-.finder-package-toggle .unity-toggle__text {
+.finder-package-toggle {
+    flex-shrink: 0;
+    margin: 0;
+}
+
+.finder-package-name {
     flex-shrink: 1;
-    margin-left: 9px;
+    margin: 0 0 0 9px;
     font-size: 15px;
     -unity-font-style: bold;
     white-space: normal;
+}
+
+.finder-warning {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    margin-left: 6px;
 }
 
 .finder-version {
@@ -69,16 +83,12 @@
 }
 
 .finder-file {
+    flex-direction: row;
+    align-items: center;
+    min-height: 39px;
     border-top-width: 1px;
     border-top-color: var(--unity-colors-default-border);
     padding: 4px 12px 4px 14px;
-}
-
-.finder-file-row {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-    min-height: 30px;
 }
 
 .finder-filename {
@@ -95,13 +105,6 @@
     white-space: nowrap;
 }
 
-.finder-disclosure {
-    flex-shrink: 0;
-    margin: 0 0 0 8px;
-    padding: 2px 6px;
-    min-height: 21px;
-}
-
 .finder-filename:hover {
     background-color: var(--unity-colors-toolbar_button-background-hover);
 }
@@ -115,28 +118,11 @@
     margin: 4px 10px;
 }
 
-.finder-details {
-    margin: 2px 6px 6px;
-    padding: 7px 8px;
-    border-radius: 3px;
-    background-color: var(--unity-colors-helpbox-background);
-}
-
-.finder-evidence,
-.finder-note,
 .finder-notice,
 .finder-status,
 .finder-empty {
     margin: 0;
     white-space: normal;
-}
-
-.finder-evidence {
-    margin: 2px 0;
-}
-
-.finder-note {
-    margin: 0 6px 5px;
 }
 
 .finder-notice {

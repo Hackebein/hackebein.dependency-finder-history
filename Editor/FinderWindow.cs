@@ -61,11 +61,12 @@ namespace Hackebein.DependencyFinder
             var root = rootVisualElement;
             root.Clear();
             var state = FinderState.Current;
-            var ready = state.findings.Where(finding => finding.state == "ready" && finding.provider?.package != null)
+            var missing = state.findings.Where(finding => finding.state == "ready" || finding.state == "review").ToArray();
+            var packages = missing.Where(finding => finding.provider?.package != null)
                 .GroupBy(finding => finding.provider.package.name + "@" + finding.provider.package.version).ToArray();
-            var review = state.findings.Where(finding => finding.state == "review");
+            var ready = packages.Where(IsInstallable).ToArray();
+            var unassigned = GroupFiles(missing.Where(finding => finding.provider?.package == null));
             var resolved = state.findings.Where(finding => finding.state == "present").ToArray();
-            var reviewFiles = GroupFiles(review);
 
             var header = Styled(new VisualElement(), "finder-header");
             header.Add(Text("Missing packages", "finder-title"));
@@ -94,14 +95,24 @@ namespace Hackebein.DependencyFinder
             }
 
             var scroll = Styled(new ScrollView { viewDataKey = "dependency-finder-scroll" }, "finder-scroll");
-            foreach (var group in ready)
+            foreach (var group in packages)
                 AddPackage(scroll, group, RefreshSelection);
-            if (ready.Length == 0 && reviewFiles.Length == 0)
+            if (unassigned.Length > 0)
+            {
+                var files = Styled(new VisualElement(), "finder-unassigned");
+                AddFiles(files, unassigned);
+                scroll.Add(files);
+            }
+            if (missing.Length == 0)
                 scroll.Add(Text(state.scannedImport ? "No missing package references." :
                     "Import assets to check for missing packages.", "finder-empty"));
-            AddGroup(scroll, "Needs review", reviewFiles, ready.Length == 0);
-            if (showResolved)
-                AddGroup(scroll, "Resolved files", GroupFiles(resolved), true);
+            if (showResolved && resolved.Length > 0)
+            {
+                var files = GroupFiles(resolved);
+                var group = Styled(new Foldout { text = $"Resolved files ({files.Length})", value = true }, "finder-group");
+                AddFiles(group, files);
+                scroll.Add(group);
+            }
             if (state.skipped > 0)
                 scroll.Add(Text(state.skipped == 1 ? "1 file couldn't be checked." :
                     $"{state.skipped} files couldn't be checked.", "finder-notice"));
@@ -133,29 +144,46 @@ namespace Hackebein.DependencyFinder
         private static DropdownMenuAction.Status Checked(bool value) =>
             value ? DropdownMenuAction.Status.Checked : DropdownMenuAction.Status.Normal;
 
+        private static bool IsInstallable(IEnumerable<Finding> findings) => findings.All(finding => finding.state == "ready");
+
         private void AddPackage(VisualElement parent, IGrouping<string, Finding> group, Action refreshSelection)
         {
             var package = group.First().provider.package;
+            var installable = IsInstallable(group);
             var card = Styled(new VisualElement(), "finder-package");
             var header = Styled(new VisualElement(), "finder-package-header");
-            var selection = Styled(new Toggle { text = package.Label, value = !excluded.Contains(group.Key) },
+            var heading = Styled(new VisualElement(), "finder-package-heading");
+            var selection = Styled(new Toggle { value = installable && !excluded.Contains(group.Key) },
                 "finder-package-toggle");
             selection.tooltip = package.Label;
-            selection.Q<TextElement>(className: Toggle.textUssClassName).enableRichText = false;
-            selection.SetEnabled(!working);
-            selection.RegisterValueChangedCallback(change =>
+            selection.SetEnabled(installable && !working);
+            var title = Text(package.Label, "finder-package-name");
+            heading.Add(selection);
+            heading.Add(title);
+            if (installable)
             {
-                if (change.newValue)
-                    excluded.Remove(group.Key);
-                else
-                    excluded.Add(group.Key);
-                operation = null;
-                refreshSelection();
-            });
-            header.Add(selection);
+                title.pickingMode = PickingMode.Position;
+                title.AddManipulator(new Clickable(() =>
+                {
+                    if (selection.enabledSelf)
+                        selection.value = !selection.value;
+                }));
+                selection.RegisterValueChangedCallback(change =>
+                {
+                    if (change.newValue)
+                        excluded.Remove(group.Key);
+                    else
+                        excluded.Add(group.Key);
+                    operation = null;
+                    refreshSelection();
+                });
+            }
+            else
+                heading.Add(Warning(group, "This package could not be verified for installation."));
+            header.Add(heading);
             header.Add(Text(package.version, "finder-version"));
             card.Add(header);
-            AddFiles(card, GroupFiles(group), package);
+            AddFiles(card, GroupFiles(group));
             parent.Add(card);
         }
 
@@ -187,29 +215,13 @@ namespace Hackebein.DependencyFinder
         private static IGrouping<string, Finding>[] GroupFiles(IEnumerable<Finding> findings) =>
             findings.GroupBy(finding => finding.reference.path, StringComparer.Ordinal).ToArray();
 
-        private static void AddGroup(VisualElement parent, string label, IGrouping<string, Finding>[] files, bool expanded)
-        {
-            if (files.Length == 0)
-                return;
-            var group = Styled(new Foldout { text = $"{label} ({files.Length})", value = expanded }, "finder-group");
-            if (expanded)
-                AddFiles(group, files, null);
-            else
-                group.RegisterValueChangedCallback(change =>
-                {
-                    if (change.newValue && group.contentContainer.childCount == 0)
-                        AddFiles(group, files, null);
-                });
-            parent.Add(group);
-        }
-
-        private static void AddFiles(VisualElement parent, IGrouping<string, Finding>[] files, CatalogPackage provider)
+        private static void AddFiles(VisualElement parent, IGrouping<string, Finding>[] files)
         {
             var list = new VisualElement();
             parent.Add(list);
             var visible = Math.Min(InitialFileCount, files.Length);
             for (var index = 0; index < visible; index++)
-                AddFile(list, files[index], provider);
+                AddFile(list, files[index]);
             if (visible == files.Length)
                 return;
 
@@ -218,7 +230,7 @@ namespace Hackebein.DependencyFinder
             {
                 var end = Math.Min(visible + AdditionalFileCount, files.Length);
                 while (visible < end)
-                    AddFile(list, files[visible++], provider);
+                    AddFile(list, files[visible++]);
                 if (visible == files.Length)
                     more.RemoveFromHierarchy();
                 else
@@ -227,44 +239,47 @@ namespace Hackebein.DependencyFinder
             parent.Add(more);
         }
 
-        private static void AddFile(VisualElement parent, IGrouping<string, Finding> findings, CatalogPackage provider)
+        private static void AddFile(VisualElement parent, IGrouping<string, Finding> findings)
         {
             var entry = Styled(new VisualElement(), "finder-file");
-            var row = Styled(new VisualElement(), "finder-file-row");
+            var owners = findings.Select(finding => finding.owner).Where(owner => !string.IsNullOrEmpty(owner)).Distinct();
             var file = Styled(new Button(() => PingAsset(findings.Key))
             {
                 text = Path.GetFileName(findings.Key),
-                tooltip = findings.Key,
+                tooltip = string.Join("\n", new[] { findings.Key }.Concat(owners)) + "\nRight-click for reference details.",
+                displayTooltipWhenElided = false,
                 enableRichText = false
             }, "finder-filename");
-            var details = Styled(new VisualElement(), "finder-details");
-            details.style.display = DisplayStyle.None;
-            var disclosure = Styled(new Button { text = "Details" }, "finder-disclosure");
-            disclosure.tooltip = "Show the reference and the matching package file.";
-            disclosure.clicked += () =>
-            {
-                var open = details.style.display == DisplayStyle.None;
-                if (open && details.childCount == 0)
-                    AddDetails(details, findings, provider);
-                details.style.display = open ? DisplayStyle.Flex : DisplayStyle.None;
-                disclosure.text = open ? "Hide details" : "Details";
-            };
-            row.Add(file);
-            row.Add(disclosure);
-            entry.Add(row);
-
-            if (provider == null)
-            {
-                var providers = Candidates(findings).Select(match => match.package.Label).Distinct().Take(2).ToArray();
-                if (providers.Length == 1)
-                    entry.Add(Text(providers[0], "finder-note"));
-                foreach (var note in findings.SelectMany(finding => new[] { finding.owner, finding.reason })
-                             .Where(note => !string.IsNullOrEmpty(note)).Distinct())
-                    entry.Add(Text(note, "finder-note"));
-            }
-
-            entry.Add(details);
+            file.AddManipulator(new ContextualMenuManipulator(menu => AddReferenceMenu(menu.menu, findings)));
+            entry.Add(file);
+            if (findings.Any(finding => finding.state != "present" && finding.provider?.package == null))
+                entry.Add(Warning(findings, "No package could be confirmed for this file."));
             parent.Add(entry);
+        }
+
+        private static Image Warning(IEnumerable<Finding> findings, string fallback)
+        {
+            var reason = string.Join("\n", findings.Select(finding => finding.reason)
+                .Where(reason => !string.IsNullOrEmpty(reason)).Distinct());
+            return Styled(new Image
+            {
+                image = EditorGUIUtility.IconContent("console.erroricon.sml").image,
+                pickingMode = PickingMode.Position,
+                tooltip = reason.Length > 0 ? reason : fallback
+            }, "finder-warning");
+        }
+
+        private static void AddReferenceMenu(DropdownMenu menu, IGrouping<string, Finding> findings)
+        {
+            menu.AppendAction("Copy asset path", _ => EditorGUIUtility.systemCopyBuffer = findings.Key);
+            var keys = findings.Select(finding => (finding.reference.kind, finding.reference.key)).Distinct().Take(2).ToArray();
+            if (keys.Length == 1)
+            {
+                var key = keys[0];
+                var copy = key.kind == "assemblyName" ? "Copy assembly name" : "Copy GUID";
+                menu.AppendAction(copy, _ => EditorGUIUtility.systemCopyBuffer = key.key);
+            }
+            menu.AppendAction("Copy reference details", _ => EditorGUIUtility.systemCopyBuffer = ReferenceDetails(findings));
         }
 
         private static void PingAsset(string path)
@@ -278,38 +293,32 @@ namespace Hackebein.DependencyFinder
             EditorGUIUtility.PingObject(asset);
         }
 
-        private static IEnumerable<CatalogMatch> Candidates(IEnumerable<Finding> findings) =>
-            findings.SelectMany(finding => finding.candidates ?? Array.Empty<CatalogMatch>());
-
-        private static void AddDetails(VisualElement parent, IGrouping<string, Finding> findings, CatalogPackage provider)
+        private static string ReferenceDetails(IGrouping<string, Finding> findings)
         {
-            parent.Add(Text(findings.Key, "finder-evidence"));
+            var lines = new List<string> { findings.Key };
             foreach (var finding in findings)
             {
                 var reference = finding.reference;
                 var kind = reference.kind == "assemblyName" ? "Assembly" : "GUID";
                 var line = reference.line > 0 ? $" · line {reference.line}" : "";
-                var key = Text($"{kind} {reference.key}{line}", "finder-evidence");
-                key.selection.isSelectable = true;
-                if (reference.fileId != 0)
-                    key.tooltip = $"File ID {reference.fileId}";
-                parent.Add(key);
+                var fileId = reference.fileId != 0 ? $" · File ID {reference.fileId}" : "";
+                lines.Add("");
+                lines.Add($"{kind} {reference.key}{line}{fileId}");
+                if (!string.IsNullOrEmpty(finding.owner))
+                    lines.Add(finding.owner);
+                if (!string.IsNullOrEmpty(finding.reason))
+                    lines.Add(finding.reason);
+                foreach (var match in finding.candidates ?? Array.Empty<CatalogMatch>())
+                {
+                    if (match?.package == null)
+                        continue;
+                    lines.Add($"{match.package.Label} {match.package.version} · {match.path}");
+                    foreach (var source in match.package.sources ?? Array.Empty<string>())
+                        if (Uri.TryCreate(source, UriKind.Absolute, out var url) && url.Scheme == "https")
+                            lines.Add(url.AbsoluteUri);
+                }
             }
-            var matches = Candidates(findings).ToArray();
-            var matchingFiles = matches.Select(match =>
-            {
-                var prefix = $"Packages/{match.package.name}/";
-                var path = match.path != null && match.path.StartsWith(prefix, StringComparison.Ordinal)
-                    ? match.path.Substring(prefix.Length) : match.path;
-                return provider != null && provider.Identity == match.package.Identity
-                    ? path : $"{match.package.Label} {match.package.version} · {path}";
-            }).Where(path => !string.IsNullOrEmpty(path)).Distinct();
-            foreach (var path in matchingFiles)
-                parent.Add(Text($"Matches {path}", "finder-evidence"));
-            foreach (var source in matches.SelectMany(match => match.package.sources ?? Array.Empty<string>()).Distinct())
-                if (Uri.TryCreate(source, UriKind.Absolute, out var url) && url.Scheme == "https")
-                    parent.Add(Styled(new Button(() => Application.OpenURL(url.AbsoluteUri))
-                        { text = "View package source", tooltip = source }, "finder-more"));
+            return string.Join("\n", lines);
         }
 
         private static Label Text(string text, string className) =>
