@@ -1,0 +1,257 @@
+.finder-window {
+    --finder-background: #f0f3f5;
+    --finder-surface: #ffffff;
+    --finder-tinted: #f6f9fa;
+    --finder-border: #cdd7de;
+    --finder-text: #15252f;
+    --finder-muted: #4b5e6b;
+    --finder-link: #245674;
+    --finder-accent: #1c6085;
+    --finder-accent-hover: #194f6d;
+    --finder-on-accent: #ffffff;
+    --finder-disabled: #dde4e8;
+    flex-grow: 1;
+    background-color: var(--finder-background);
+    color: var(--finder-text);
+}
+
+.finder-window.finder-dark {
+    --finder-background: #20262c;
+    --finder-surface: #262f36;
+    --finder-tinted: #2b353d;
+    --finder-border: #3b4953;
+    --finder-text: #eff5f8;
+    --finder-muted: #b7c5cf;
+    --finder-link: #a4d5ef;
+    --finder-accent: #83cdef;
+    --finder-accent-hover: #a6ddf7;
+    --finder-on-accent: #11242f;
+    --finder-disabled: #34424c;
+}
+
+.finder-header {
+    flex-direction: row;
+    justify-content: space-between;
+    align-items: center;
+    flex-shrink: 0;
+    padding: 16px 20px 13px;
+}
+
+.finder-title {
+    margin: 0;
+    font-size: 20px;
+    -unity-font-style: bold;
+    color: var(--finder-text);
+}
+
+.finder-settings {
+    margin: 0 0 0 8px;
+    padding: 4px 8px;
+    min-height: 26px;
+    background-color: var(--finder-surface);
+    border-width: 1px;
+    border-color: var(--finder-border);
+    border-radius: 5px;
+    color: var(--finder-text);
+}
+
+.finder-settings:hover,
+.finder-settings:focus {
+    border-color: var(--finder-link);
+}
+
+.finder-scroll {
+    flex-grow: 1;
+    padding: 0 20px 4px;
+}
+
+.finder-package,
+.finder-group,
+.finder-empty {
+    margin: 0 0 10px;
+    background-color: var(--finder-surface);
+    border-color: var(--finder-border);
+    border-radius: 8px;
+    border-width: 1px;
+    overflow: hidden;
+}
+
+.finder-package-header {
+    flex-direction: row;
+    align-items: center;
+    padding: 11px 13px;
+    background-color: var(--finder-tinted);
+}
+
+.finder-package-toggle {
+    flex-grow: 1;
+    flex-shrink: 1;
+    margin: 0;
+    min-width: 0;
+}
+
+.finder-package-toggle .unity-toggle__text {
+    flex-shrink: 1;
+    margin-left: 9px;
+    font-size: 15px;
+    -unity-font-style: bold;
+    color: var(--finder-text);
+    white-space: normal;
+}
+
+.finder-version {
+    flex-shrink: 0;
+    max-width: 40%;
+    margin: 0 0 0 12px;
+    white-space: normal;
+    color: var(--finder-muted);
+}
+
+.finder-file {
+    border-top-width: 1px;
+    border-top-color: var(--finder-border);
+    padding: 4px 12px 4px 14px;
+}
+
+.finder-file-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 30px;
+}
+
+.finder-filename,
+.finder-disclosure,
+.finder-more {
+    margin: 0;
+    padding: 3px 6px;
+    min-height: 24px;
+    background-color: transparent;
+    border-width: 1px;
+    border-color: transparent;
+    border-radius: 4px;
+    color: var(--finder-link);
+}
+
+.finder-filename {
+    flex-shrink: 1;
+    min-width: 0;
+    -unity-text-align: middle-left;
+    color: var(--finder-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.finder-disclosure {
+    flex-shrink: 0;
+    margin-left: 8px;
+}
+
+.finder-filename:hover,
+.finder-disclosure:hover,
+.finder-more:hover {
+    background-color: var(--finder-tinted);
+}
+
+.finder-filename:focus,
+.finder-disclosure:focus,
+.finder-more:focus {
+    border-color: var(--finder-link);
+}
+
+.finder-more {
+    align-self: flex-start;
+    margin: 4px 10px;
+}
+
+.finder-details {
+    margin: 2px 6px 6px;
+    padding: 7px 8px;
+    border-radius: 5px;
+    background-color: var(--finder-background);
+}
+
+.finder-evidence,
+.finder-note,
+.finder-notice,
+.finder-status,
+.finder-empty {
+    margin: 0;
+    white-space: normal;
+    color: var(--finder-muted);
+}
+
+.finder-evidence {
+    margin: 2px 0;
+}
+
+.finder-note {
+    margin: 0 6px 5px;
+}
+
+.finder-notice {
+    margin: 0 0 8px 2px;
+}
+
+.finder-empty {
+    padding: 13px;
+    margin-bottom: 10px;
+}
+
+.finder-group > .unity-foldout__toggle {
+    margin: 0;
+    padding: 8px 11px;
+    min-height: 35px;
+}
+
+.finder-group > .unity-foldout__content {
+    margin-left: 0;
+}
+
+.finder-footer {
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-end;
+    flex-shrink: 0;
+    min-height: 54px;
+    padding: 9px 20px;
+    border-top-width: 1px;
+    border-top-color: var(--finder-border);
+    background-color: var(--finder-background);
+}
+
+.finder-status {
+    flex-grow: 1;
+    flex-shrink: 1;
+    margin-right: 12px;
+}
+
+.finder-install {
+    flex-shrink: 0;
+    min-height: 32px;
+    margin: 0;
+    padding: 5px 15px;
+    background-color: var(--finder-accent);
+    border-width: 1px;
+    border-color: var(--finder-accent);
+    border-radius: 5px;
+    font-size: 12px;
+    -unity-font-style: bold;
+    color: var(--finder-on-accent);
+}
+
+.finder-install:hover,
+.finder-install:active {
+    background-color: var(--finder-accent-hover);
+}
+
+.finder-install:focus {
+    border-color: var(--finder-on-accent);
+}
+
+.finder-install:disabled {
+    background-color: var(--finder-disabled);
+    border-color: var(--finder-disabled);
+    color: var(--finder-muted);
+}
