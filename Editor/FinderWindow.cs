@@ -48,7 +48,6 @@ namespace Hackebein.DependencyFinder
         {
             var root = rootVisualElement;
             root.AddToClassList("finder-window");
-            root.EnableInClassList("finder-dark", EditorGUIUtility.isProSkin);
             var stylesheet = AssetDatabase.LoadAssetAtPath<StyleSheet>(StylePath);
             if (stylesheet != null && !root.styleSheets.Contains(stylesheet))
                 root.styleSheets.Add(stylesheet);
