@@ -1,0 +1,58 @@
+name: check-dependency-finder
+
+on:
+  pull_request:
+    paths:
+      - Editor/**
+      - Editor.meta
+      - .github/dependency-finder/**
+      - package.json
+      - package.json.meta
+      - README.md
+      - README.md.meta
+      - .github/workflows/check-dependency-finder.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows VPM preview
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+      - name: Verify the pinned package manager
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force 'Editor/vrc-get~' | Out-Null
+          $engine = 'Editor/vrc-get~/vrc-get.exe'
+          Invoke-WebRequest 'https://github.com/vrc-get/vrc-get/releases/download/v1.9.3/x86_64-pc-windows-msvc-vrc-get.exe' -OutFile $engine
+          if ((Get-FileHash -Algorithm SHA256 $engine).Hash -ine '99cb2e23ab9903ca0d31f9bb6951b50fa855555f33d80679c5a656d6b52ec7ee') {
+            throw 'Unexpected vrc-get archive digest'
+          }
+          Invoke-WebRequest 'https://raw.githubusercontent.com/vrc-get/vrc-get/v1.9.3/LICENSE' -OutFile 'Editor/vrc-get~/vrc-get-LICENSE.txt'
+      - name: Install dependencies in a Unity project
+        shell: pwsh
+        run: dotnet run --configuration Release --project '.github/dependency-finder/InstallerSmoke' -- 'Editor/vrc-get~/vrc-get.exe' 'InstallerSmoke~'
+      - name: Build the VPM ZIP
+        shell: pwsh
+        run: |
+          $manifest = Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json
+          $fileName = "$($manifest.name)-$($manifest.version).zip"
+          $archive = Join-Path 'Dist~' $fileName
+          New-Item -ItemType Directory -Force 'Dist~' | Out-Null
+          Compress-Archive -LiteralPath 'package.json', 'package.json.meta', 'README.md', 'README.md.meta', 'Editor', 'Editor.meta' -DestinationPath $archive
+          $sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha256  $fileName" | Set-Content -LiteralPath "$archive.sha256" -Encoding utf8NoBOM
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dependency-finder-windows-preview
+          path: |
+            Dist~/*.zip
+            Dist~/*.sha256
+          if-no-files-found: error
